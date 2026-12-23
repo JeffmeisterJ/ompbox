@@ -92,6 +92,21 @@ Run with no arguments:
 omp-sandbox
 ```
 
+The interface uses a framed, ncurses-style full-screen layout: bordered title
+and content panels, a reverse-video tab/selection marker, status/error lines,
+and a persistent button bar at the bottom above the frame border. Enabled
+actions are shown as `[key Label]`; unavailable actions remain visible as
+`(key Label)`. The action bar wraps to fit narrow terminals and is reserved
+before body content, so it stays visible even with active errors and compact
+terminals (the PTY smoke test covers 40x12 and 80x24). Keyboard shortcuts and
+the visible buttons are the same commands.
+
+The theme uses a matrix-green double-line frame, cyan title/tab accents, amber
+status text, red errors, neon selected rows/button pills, and a few terminal
+icons (🖥/🛰 title, 📁/🌐/🔌/📊 tabs). `NO_COLOR=1` disables ANSI colors while
+keeping all text markers and button brackets; color output works even when a
+CI environment variable is present in an interactive PTY.
+
 The instance manager lists instances from the data root with name, VM state,
 policy generation, share/rule/USB counts, and error count.
 
@@ -100,8 +115,8 @@ Manager keys:
 | Key | Action |
 | --- | --- |
 | `Enter` | Open the selected instance's policy screen |
-| `o` | Start the instance if needed and attach `omp`; the TUI resumes when `omp` exits |
-| `n` | New-instance form: name, memory MiB (default 4096), vCPUs (default 2), disk GiB (default 20). Validates the name and built guest image, creates the instance and opens its supervisor without starting the VM |
+| `o` | Start the instance if needed and attach `omp`; `Ctrl-D` detaches back to the TUI while `omp` keeps running, and a later attach resumes it |
+| `n` | New-instance form: name (prefilled with the next free `sandbox`, `sandbox-2`, ... name), memory MiB (default 4096), vCPUs (default 2), disk GiB (default 20). Validates the name and built guest image, creates the instance and opens its supervisor without starting the VM |
 | `s` | Start or stop the VM (stop requires confirmation) |
 | `d` | Destroy a stopped instance after confirmation; deletes instance state, never host share directories |
 | `r` | Refresh the instance list |
@@ -133,7 +148,8 @@ does not rely on color alone and works at 80x24 with keyboard only.
 - `a`: add form. Source path (absolute directory; `Tab` completes directories
   from the host filesystem and moves fields), share name prefilled from the
   source basename and editable, mode default `ro` toggled to `rw` with `Ctrl+T`
-  (or `Space`/`Left`/`Right` on the mode field). `Enter` submits, `Escape`
+  (or `Space`/`Left`/`Right` on the mode field). Source has no implicitly
+  shared path; placeholder text shows an example. `Enter` submits, `Escape`
   cancels. Rejects missing/non-directory paths and duplicate names before
   sending anything.
 - `m`: toggle the selected share's mode after confirming that guest processes
@@ -145,10 +161,11 @@ does not rely on color alone and works at 80x24 with keyboard only.
 
 - Rows: kind (host/CIDR), target, ports, active-flow count, and state/error.
 - `a`: add form with Hostname/CIDR selector (`Ctrl+T`, or `Space`/`Left`/`Right`
-  on the selector), target, and ports (comma- or space-separated). Host entries
-  accept an exact name or `*.suffix` (matching subdomains, not the suffix apex).
-  `Enter` submits, `Escape` cancels. Submit validates and adds the rule
-  immediately. Duplicate canonical additions are a visible no-op.
+  on the selector), target placeholder, and ports prefilled with the safe
+  default `443` (comma- or space-separated; `Ctrl+U` clears a field). Host
+  entries accept an exact name or `*.suffix` (matching subdomains, not the
+  suffix apex). `Enter` submits, `Escape` cancels. Submit validates and adds the
+  rule immediately. Duplicate canonical additions are a visible no-op.
 - `d`: remove the selected rule after confirmation; removal closes active
   flows that only that rule allowed.
 
@@ -180,7 +197,9 @@ scroll the event list.
 - `s`: start or stop the VM (stop requires confirmation). Starting applies the
   saved policy and waits for readiness. Stopping performs a graceful shutdown
   with a forced timeout.
-- `o`: attach `omp`.
+- `o`: attach `omp`. Press `Ctrl-D` inside the attached terminal to detach
+  back to the TUI without exiting `omp`; attaching again reconnects to the same
+  running session.
 
 While the VM is stopped, policy edits update and persist desired state only and
 show as pending until start.
@@ -199,6 +218,13 @@ omp-sandbox exec NAME -- COMMAND...
   over the Unix-socket hostfwd; there is no host TCP listener. `omp` runs as
   guest user `omp` in `/mnt/omp/<workspace>` when named, or when exactly one
   share exists, otherwise in `$HOME`. A missing workspace fails before SSH.
+  Inside the guest, `omp` runs in a persistent PTY session owned by a small
+  session broker. `Ctrl-D` is intercepted by the guest client and closes only
+  the attach connection: it returns to the TUI (or shell) without sending EOF
+  to `omp`, leaving the running `omp` session untouched for the next attach.
+  Quitting `omp` itself ends the session and propagates its exit status.
+  The session broker is part of the sealed guest image; rebuild the image and
+  recreate instances created from older images to get this behavior.
 - `exec NAME -- COMMAND...` uses the same path without a PTY and propagates the
   command's exit code.
 
