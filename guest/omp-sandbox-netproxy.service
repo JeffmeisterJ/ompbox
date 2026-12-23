@@ -1,0 +1,17 @@
+[Unit]
+Description=omp-sandbox guest network proxy and DNS gateway
+After=local-fs.target
+ConditionPathExists=/usr/local/libexec/omp-sandbox
+
+[Service]
+Type=simple
+User=netproxy
+Group=netproxy
+ExecStart=/usr/local/libexec/omp-sandbox netproxy
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

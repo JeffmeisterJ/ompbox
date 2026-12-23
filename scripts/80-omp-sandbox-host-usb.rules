@@ -1,0 +1,22 @@
+# Sample host udev rule for omp-sandbox USB access.
+#
+# This file is NOT installed automatically. Install it as an administrator if
+# the invoking user cannot open USB device nodes (the supervisor will report
+# the device path and user on EACCES instead of elevating privileges).
+#
+# Replace @USER@ with the host user that runs omp-sandbox, for example:
+#
+#   sed "s/@USER@/$(id -un)/g" scripts/80-omp-sandbox-host-usb.rules \
+#     | sudo tee /etc/udev/rules.d/80-omp-sandbox-host-usb.rules
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=usb --action=add
+#   sudo udevadm trigger --subsystem-match=tty --action=add
+#
+# Re-plug the device if it was already attached.
+
+# USB device nodes (/dev/bus/usb/BBB/DDD).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", MODE="0660", OWNER="@USER@"
+
+# USB serial adapters.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB*", MODE="0660", OWNER="@USER@"
+SUBSYSTEM=="tty", KERNEL=="ttyACM*", MODE="0660", OWNER="@USER@"

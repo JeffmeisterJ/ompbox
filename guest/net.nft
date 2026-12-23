@@ -1,0 +1,48 @@
+# omp-sandbox guest network policy.
+#
+# The guest UID "omp" (created per instance by cloud-init with the invoking
+# host user's UID/GID) may only use loopback, the explicit host-side HTTP proxy
+# at 10.0.2.100:3128, or TCP redirected to the local netproxy listener on
+# 127.0.0.1:3129. Non-loopback UDP and ICMP are dropped. The netproxy and DNS
+# services run as the separate "netproxy" user and are not subject to these
+# rules; they are the only guest path to the host egress/DNS endpoints.
+#
+# Loaded by /usr/local/libexec/omp-sandbox-net-setup via `nft -f`.
+
+table ip omp_sandbox {
+    chain nat_output {
+        type nat hook output priority -100; policy accept;
+
+        # Only the omp user's traffic is redirected.
+        meta skuid != "omp" return
+
+        # Loopback and the explicit HTTP proxy endpoint are never redirected.
+        oifname "lo" return
+        ip daddr 127.0.0.0/8 return
+        ip daddr 10.0.2.100 tcp dport 3128 return
+
+        # Redirect all other TCP to the local transparent redirector.
+        tcp dport 1-65535 redirect to :3129
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+
+        meta skuid != "omp" return
+
+        # Loopback carries DNS (127.0.0.1:53) and redirected TCP (127.0.0.1:3129).
+        oifname "lo" accept
+        ip daddr 127.0.0.0/8 accept
+
+        # Explicit proxy clients connect directly to the host-side proxy.
+        ip daddr 10.0.2.100 tcp dport 3128 accept
+
+        # Established/related return traffic for allowed connections.
+        ct state established,related accept
+
+        # Everything else (non-loopback TCP that was not redirected, UDP,
+        # ICMP, etc.) is denied.
+        meta l4proto tcp drop
+        drop
+    }
+}

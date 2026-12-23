@@ -1,0 +1,18 @@
+# Grant the guest "omp" group access to passed USB devices.
+# The guest has no other physical USB devices; only devices authorized by the
+# host supervisor and attached via QEMU usb-host appear here.
+
+# USB device nodes: /dev/bus/usb/BBB/DDD
+SUBSYSTEM=="usb", MODE="0660", GROUP="omp"
+
+# USB serial adapters.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB*", MODE="0660", GROUP="omp"
+SUBSYSTEM=="tty", KERNEL=="ttyACM*", MODE="0660", GROUP="omp"
+
+# HID raw and input event nodes.
+SUBSYSTEM=="hidraw", MODE="0660", GROUP="omp"
+SUBSYSTEM=="input", MODE="0660", GROUP="omp"
+
+# USB mass storage block devices and partitions. The guest root disk is virtio
+# (/dev/vda), so sd* devices are only passed USB storage.
+SUBSYSTEM=="block", KERNEL=="sd*", MODE="0660", GROUP="omp"
