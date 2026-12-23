@@ -37,6 +37,10 @@ func main() {
 		if errors.As(err, &ec) {
 			os.Exit(int(ec))
 		}
+		var ge guest.ExitStatusError
+		if errors.As(err, &ge) {
+			os.Exit(int(ge))
+		}
 		fmt.Fprintf(os.Stderr, "omp-sandbox: %v\n", err)
 		os.Exit(1)
 	}
@@ -50,6 +54,10 @@ func run() error {
 			return guest.Run(args[1:])
 		case "netproxy":
 			return guest.RunNetProxy()
+		case "__omp-client":
+			return guest.RunOMPClient()
+		case "__omp-session-daemon":
+			return guest.RunOMPSessionDaemon()
 		case "__supervise":
 			return supervise(args[1:])
 		case "__bridge":
@@ -272,7 +280,7 @@ func runSSH(name, dataRoot, runtimeRoot, dir string, interactive bool, argv []st
 	}
 	remote := proxyEnvPrefix + "cd " + dir + " && exec "
 	if interactive {
-		remote += "omp"
+		remote += shellQuote("/usr/local/libexec/omp-sandbox") + " __omp-client"
 	} else {
 		parts := make([]string, len(argv))
 		for i, a := range argv {
