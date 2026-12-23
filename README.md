@@ -101,11 +101,14 @@ before body content, so it stays visible even with active errors and compact
 terminals (the PTY smoke test covers 40x12 and 80x24). Keyboard shortcuts and
 the visible buttons are the same commands.
 
-The theme uses a matrix-green double-line frame, cyan title/tab accents, amber
-status text, red errors, neon selected rows/button pills, and a few terminal
-icons (🖥/🛰 title, 📁/🌐/🔌/📊 tabs). `NO_COLOR=1` disables ANSI colors while
-keeping all text markers and button brackets; color output works even when a
-CI environment variable is present in an interactive PTY.
+The theme uses a soft Catppuccin-inspired lipgloss palette: rounded muted
+borders, a pink brand accent, colored Nerd Font glyphs for title and tabs
+(desktop, sliders, folder, globe, plug, chart), surface-backed table headers,
+mauve selected rows, pink active-tab pills, and surface buttons with pink
+keycaps. Icons require a terminal font patched with Nerd Fonts; and their color
+comes from the ANSI foreground style. `NO_COLOR=1` disables ANSI colors while
+keeping all text markers and button brackets; color output works even when a CI
+environment variable is present in an interactive PTY.
 
 The instance manager lists instances from the data root with name, VM state,
 policy generation, share/rule/USB counts, and error count.
@@ -114,9 +117,9 @@ Manager keys:
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Open the selected instance's policy screen |
-| `o` | Start the instance if needed and attach `omp`; `Ctrl-D` detaches back to the TUI while `omp` keeps running, and a later attach resumes it |
-| `n` | New-instance form: name (prefilled with the next free `sandbox`, `sandbox-2`, ... name), memory MiB (default 4096), vCPUs (default 2), disk GiB (default 20). Validates the name and built guest image, creates the instance and opens its supervisor without starting the VM |
+| `Enter` | Enter the selected VM: start it if needed and attach `omp`; `Ctrl-D` detaches back to the TUI while `omp` keeps running, and a later Enter/attach resumes it |
+| `e` | Open the selected instance's policy screen; changes apply live if the VM is running |
+| `n` | New-instance form: name (prefilled with the next free `sandbox`, `sandbox-2`, ... name), memory MiB (default 4096), vCPUs (default 2), disk GiB (default 20), and **Policy** preset (default `offline`; `Tab` to the Policy field and use `Left`/`Right` to choose). Validates the name, selected preset, and built guest image, creates the instance and opens its supervisor without starting the VM |
 | `s` | Start or stop the VM (stop requires confirmation) |
 | `d` | Destroy a stopped instance after confirmation; deletes instance state, never host share directories |
 | `r` | Refresh the instance list |
@@ -125,8 +128,9 @@ Manager keys:
 
 ### Policy screen
 
-Tabs: `1` Filesystem, `2` Network, `3` USB, `4` Status; `Tab`/`Shift-Tab`
-cycles. The header shows instance name, VM state, generation, and error count.
+Tabs: `1` Filesystem, `2` Network, `3` USB, `4` Status, `5` Presets;
+`Tab`/`Shift-Tab` cycles. The header shows instance name, VM state, generation,
+and error count.
 `?` shows key help, `q`/`Ctrl+C` exits the whole TUI without stopping the VM,
 and `Escape` backs out of a manager-originated policy screen without changing
 policy (when no request is in flight). `r` refreshes the snapshot.
@@ -145,13 +149,25 @@ does not rely on color alone and works at 80x24 with keyboard only.
 
 - Rows: name, mode, host source, `/mnt/omp/<name>`, actual state
   (`mounted`, `pending`, `revoking`, or `failed` with error).
-- `a`: add form. Source path (absolute directory; `Tab` completes directories
-  from the host filesystem and moves fields), share name prefilled from the
-  source basename and editable, mode default `ro` toggled to `rw` with `Ctrl+T`
-  (or `Space`/`Left`/`Right` on the mode field). Source has no implicitly
-  shared path; placeholder text shows an example. `Enter` submits, `Escape`
-  cancels. Rejects missing/non-directory paths and duplicate names before
-  sending anything.
+- `a`: add form with a host directory browser for Source instead of a text
+  field. The browser starts in the current working directory of
+  `omp-sandbox` when no share path has been added yet in this UI session, and
+  otherwise starts in the last added share directory (or the last existing
+  share's source when reopening the screen). It lists directories only and
+  treats the current directory as the selected source. `Up`/`Down` (or
+  `j`/`k`) selects a subdirectory, `Enter`/`Right` opens it,
+  `Backspace`/`Left` goes to the parent (restoring the previous selection),
+  `.` toggles hidden directories, and `r` refreshes. `c` selects the special
+  filesystem source `cwd` (press `c` again to return to the browsed directory);
+  `cwd` resolves to the working directory where the `omp-sandbox` supervisor
+  was started, so the same policy follows the directory from which it is
+  started. `Tab` uses the selected source and moves to Name; the name is
+  generated from the directory basename and remains editable, and the mode
+  defaults to `ro` (`Ctrl+T` or `Space`/`Left`/`Right` toggles to `rw`).
+  `Enter` on Name or Mode submits and `Escape` cancels. The browser only offers
+  existing directories, but submit still rejects a directory removed after
+  browsing, missing/non-directory targets, and duplicate names before sending
+  anything. Ordinary share sources remain absolute host paths.
 - `m`: toggle the selected share's mode after confirming that guest processes
   holding it may be killed.
 - `d`: remove the selected share after a confirmation naming the path and
@@ -159,15 +175,41 @@ does not rely on color alone and works at 80x24 with keyboard only.
 
 **Network**
 
-- Rows: kind (host/CIDR), target, ports, active-flow count, and state/error.
-- `a`: add form with Hostname/CIDR selector (`Ctrl+T`, or `Space`/`Left`/`Right`
-  on the selector), target placeholder, and ports prefilled with the safe
-  default `443` (comma- or space-separated; `Ctrl+U` clears a field). Host
-  entries accept an exact name or `*.suffix` (matching subdomains, not the
-  suffix apex). `Enter` submits, `Escape` cancels. Submit validates and adds the
-  rule immediately. Duplicate canonical additions are a visible no-op.
+- Rows: action (`allow`/`deny`), kind (`host`/`network`), target, ports,
+  active-flow count, and state/error.
+- `a`: add form with:
+  - **Action**: `Allow` (default) or `Deny`; `Ctrl+A`, or `Space`/`Left`/`Right`
+    on the Action field toggles it.
+  - **Kind**: `Host` (default) or `Network`; `Ctrl+T`, or
+    `Space`/`Left`/`Right` on the Kind field toggles it.
+  - **Target**:
+    - Host accepts an exact hostname, `*.suffix` wildcard (subdomains only, not
+      the suffix apex), or an exact IPv4 address such as `172.16.44.107`.
+    - Network accepts an IPv4 CIDR prefix such as `0.0.0.0/0`,
+      `172.16.0.0/16`, or `10.0.0.0/8`. A `/32` is canonicalized as a Host
+      rule because it identifies a single host.
+  - **Ports**: blank by default, which means the full range `0-65535`.
+    Comma- or space-separated single ports and inclusive ranges are accepted,
+    for example `443`, `80,443`, `8000-9000`, or `0,80,8000-9000`. `Ctrl+U`
+    clears a field. Port ranges are stored compactly as `port_ranges` and
+    displayed as `8000-9000`; overlapping or adjacent ranges canonicalize
+    together.
+  - `Enter` submits and `Escape` cancels. Submit validates and adds the rule
+    immediately. Duplicate canonical action/target/ports additions are a
+    visible no-op; an allow and deny pair for the same target/ports can coexist.
+- **Precedence** (highest first):
+  1. Matching **deny host** rule.
+  2. Matching **allow host** rule.
+  3. Matching **deny network** rule.
+  4. Matching **allow network** rule.
+  5. Default deny.
+  Thus host rules override all network rules (an exact host allow inside a
+  denied subnet is allowed), and within a layer deny overrides allow (network
+  `0.0.0.0/0` allow plus `172.16.0.0/16` deny allows everything except that
+  subnet). CIDR matching is literal: `172.16.0.0/16` does not include
+  `172.17.0.0/16`; use `172.16.0.0/12` to cover both.
 - `d`: remove the selected rule after confirmation; removal closes active
-  flows that only that rule allowed.
+  flows no longer allowed by the current policy.
 
 **USB**
 
@@ -187,6 +229,44 @@ does not rely on color alone and works at 80x24 with keyboard only.
     immediately.
   - Absent authorized rule: removes that rule.
 - A row whose attach failed stays visible with its error.
+
+**Presets**
+
+- Lists compiled-in presets first (`built-in`: `offline`, `web`,
+  `web-public`, `dev`) followed by custom presets from
+  `DATA_ROOT/presets.json` (`custom`). Each row shows filesystem, network, and
+  USB rule counts; the selected preset's description is shown below the table.
+- `Up`/`Down` selects a preset.
+- `Enter` opens a default-No confirmation to replace the instance's entire
+  desired policy with the selected preset. Applying is live when the VM is
+  running: network policy updates first, removed or changed filesystem/USB
+  grants are revoked, and new grants are applied. A preset whose filesystem
+  share source no longer exists is rejected before persistence; the special
+  `cwd` share source is portable and resolves to the supervisor's working
+  directory when applied/started. Applying a preset equal to the current policy
+  is a no-op.
+- `s` saves the current instance policy (shares, network rules, USB rules) as
+  a new custom preset. The form asks for a name (`[a-z0-9][a-z0-9_-]{0,31}`)
+  and optional description, then writes `DATA_ROOT/presets.json` atomically.
+  Built-in names and duplicate custom names are rejected inline.
+- `d` deletes the selected custom preset after confirmation. Built-in presets
+  cannot be deleted. Deleting a preset does not change existing instances.
+- `r` reloads `presets.json`.
+
+Built-in presets are compiled directly into the executable (no external files
+are required to use them):
+
+| Preset | Policy |
+| --- | --- |
+| `offline` | Default-deny; no filesystem, network, or USB grants |
+| `web` | Allow `0.0.0.0/0` ports 80,443 |
+| `web-public` | `web` plus network deny rules for `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and `127.0.0.0/8` |
+| `dev` | Allow `0.0.0.0/0` ports 22,80,443 |
+
+Custom presets live with the rest of the durable configuration under
+`DATA_ROOT` (`presets.json`). Built-in presets include no host paths; custom
+presets saved from an instance keep its filesystem share paths and are
+validated against the host when applied.
 
 **Status**
 
@@ -302,12 +382,15 @@ Re-plug the device if it was already attached.
   user's own permissions on the source tree.
 - **Network:** QEMU user networking uses `restrict=on` as the default-deny host
   boundary. Only two `guestfwd` endpoints exist: the supervisor's HTTP proxy
-  (10.0.2.100:3128) and DNS-over-TCP gateway (10.0.2.100:5353). Host rules are
-  matched against destination hostname/CIDR and port; hostname targets resolve
-  only to globally routable addresses unless an explicit CIDR rule covers the
-  resolved address and port. No TLS termination or certificate installation is
-  performed. DNS allows only A queries for names covered by hostname rules
-  (TTL capped at 60 s); CIDR rules need no DNS.
+  (10.0.2.100:3128) and DNS-over-TCP gateway (10.0.2.100:5353). Rules have an
+  action (`allow`/`deny`) and target a host (hostname, wildcard, or exact IPv4)
+  or IPv4 network CIDR, plus explicit ports. Precedence is host layer before
+  network layer, with deny beating allow inside each layer and unmatched
+  destinations denied; host rules therefore override network denies, including
+  for private/loopback addresses when explicitly allowed. No TLS termination
+  or certificate installation is performed. DNS answers A queries when a host
+  allow or network allow makes the destination potentially reachable (TTL
+  capped at 60 s) and returns addresses permitted by host/network coverage.
 - **Only TCP is proxied:** non-loopback UDP and ICMP are denied; an allowed UDP
   service is not supported by the policy model.
 - **IPv4-only guest:** `ipv6.disable=1` is on the guest kernel command line;
