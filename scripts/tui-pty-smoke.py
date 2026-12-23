@@ -40,6 +40,7 @@ class TuiSession:
         env.update(
             TERM="xterm-256color",
             COLORTERM="truecolor",
+            HOME=os.path.dirname(data_root),
             OMP_SANDBOX_DATA_ROOT=data_root,
             OMP_SANDBOX_RUNTIME_ROOT=os.path.join(data_root, "runtime"),
             OMP_SANDBOX_BOOT_TIMEOUT="5",
@@ -50,7 +51,7 @@ class TuiSession:
             stdin=self.slave,
             stdout=self.slave,
             stderr=self.slave,
-            cwd=ROOT,
+            cwd=os.path.dirname(os.path.abspath(data_root)),
             env=env,
             start_new_session=True,
             close_fds=True,
@@ -164,6 +165,8 @@ def main():
             sess.send("n")
             sess.wait_for("New instance")
             sess.wait_for("Defaults: 4096 MiB RAM, 2 vCPUs, 20 GiB disk")
+            sess.wait_for("Policy")
+            sess.wait_for("offline")
             sess.send("\x15")  # clear suggested default instance name
             sess.send("smoke")
             sess.send("\r")
@@ -176,22 +179,19 @@ def main():
                 sess.send(key)
                 sess.wait_for(label)
 
-            # Invalid filesystem form must fail inline without leaving the form.
+            # Source is a directory browser starting in CWD, which contains
+            # data/ and hostshare/. Select hostshare, enter it, use it, and add.
             sess.send("a")
             sess.wait_for("Add filesystem share")
-            sess.send("/definitely/not/a/host/directory")
-            sess.send("\r")
-            sess.wait_for("no such file or directory")
-            if "Add filesystem share" not in strip_ansi(sess.raw.decode("utf-8", "replace")):
-                raise AssertionError("form closed after validation failure")
-            sess.send("\x1b")
-            sess.wait_for("add share cancelled")
-
-            # Valid stopped-VM share add persists pending.
-            sess.send("a")
-            sess.wait_for("Add filesystem share")
-            sess.send(share_dir)
-            sess.send("\t")
+            sess.wait_for("hostshare")
+            sess.wait_for("[Enter Open Dir]")
+            sess.send("\x1b[B")  # Down from data/ to hostshare/
+            sess.send("\r")      # open hostshare/
+            sess.wait_for(share_dir)
+            sess.wait_for("(no subdirectories)")
+            sess.wait_for("[Tab Use & Next]")
+            sess.send("\t")      # use current dir, move focus to Name
+            sess.wait_for("[Enter Add]")
             sess.send("\r")
             sess.wait_for("filesystem share added")
             time.sleep(0.7)
@@ -202,7 +202,8 @@ def main():
             sess.send("2")
             sess.wait_for("No network rules")
             sess.send("a")
-            sess.wait_for("Add network allow rule")
+            sess.wait_for("Add network rule")
+            sess.wait_for("[Ctrl+A Action]")
             sess.wait_for("[Ctrl+T Kind]")
             sess.send("example.com")
             sess.send("\t")
@@ -213,6 +214,24 @@ def main():
             time.sleep(0.7)
             if "network rule removed" in strip_ansi(sess.raw.decode("utf-8", "replace")):
                 raise AssertionError("rule unexpectedly reported removed")
+
+            # Add a deny network rule using Ctrl+A (action) and Ctrl+T (kind).
+            sess.send("a")
+            sess.wait_for("Add network rule")
+            sess.send("\x01")  # Ctrl+A: Allow -> Deny
+            sess.send("\x14")  # Ctrl+T: Host -> Network
+            sess.wait_for("Deny")
+            sess.wait_for("Network target:")
+            sess.send("172.16.0.0/16")
+            sess.send("\t")
+            sess.send("\r")
+            sess.wait_for("network rule added")
+            time.sleep(0.7)
+            body = strip_ansi(sess.raw.decode("utf-8", "replace"))
+            if "172.16.0.0/16" not in body or "deny" not in body or "network" not in body:
+                raise AssertionError("deny network rule not shown in table")
+            if "0-65535" not in body:
+                raise AssertionError("blank ports did not default to full 0-65535 range")
             sess.send("d")
             sess.wait_for("Remove network rule")
             sess.wait_for("[y/Y Yes]")
@@ -240,13 +259,57 @@ def main():
             sess.send("1")
             sess.wait_for("Filesystem")
 
+            # Presets tab: compiled-in presets, save current policy as a custom
+            # preset, apply it, then delete the custom preset.
+            sess.send("5")
+            sess.wait_for("Presets")
+            sess.wait_for("offline")
+            sess.wait_for("[Enter Apply]")
+            sess.wait_for("[s Save Current]")
+            sess.send("s")
+            sess.wait_for("Save policy as preset")
+            sess.wait_for("[Enter Save Preset]")
+            sess.send("\r")
+            sess.wait_for("preset saved: smoke")
+            time.sleep(0.6)
+            if not os.path.isfile(os.path.join(data_root, "presets.json")):
+                raise AssertionError("saving a preset did not create presets.json")
+            preset_body = strip_ansi(sess.raw.decode("utf-8", "replace"))
+            if "custom" not in preset_body or "smoke" not in preset_body:
+                raise AssertionError("custom preset not shown in Presets tab")
+            sess.send("\r")
+            sess.wait_for("Apply policy preset")
+            sess.wait_for("Replace policy for instance")
+            sess.send("y")
+            sess.wait_for("policy preset applied")
+            time.sleep(0.5)
+            sess.send("d")
+            sess.wait_for("Delete custom preset")
+            sess.wait_for("[y/Y Yes]")
+            sess.send("n")  # default No; leave custom preset in place for inspection
+            sess.wait_for("cancelled")
+            sess.send("d")
+            sess.wait_for("Delete custom preset")
+            sess.send("y")
+            sess.wait_for("preset deleted: smoke")
+            time.sleep(0.4)
+
             # Escape backs out to manager without changing policy.
             sess.send("\x1b")
             sess.wait_for("Instance manager", timeout=15)
-            sess.wait_for("[Enter Open]")
+            sess.wait_for("[e Policy]")
+            sess.wait_for("[Enter Enter VM]")
             time.sleep(0.7)
             if "smoke" not in strip_ansi(sess.raw.decode("utf-8", "replace")):
                 raise AssertionError("manager did not list the created instance")
+
+            # e on the selected manager row opens the policy editor again.
+            sess.raw = b""
+            sess.send("e")
+            sess.wait_for("policy instance=smoke", timeout=15)
+            sess.send("\x1b")
+            sess.raw = b""
+            sess.wait_for("[e Policy]", timeout=15)
 
             # Destroy requires confirmation and a stopped VM.
             sess.send("d")
