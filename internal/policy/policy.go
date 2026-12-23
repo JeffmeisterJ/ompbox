@@ -19,6 +19,11 @@ const (
 	MaxNetRules   = 256
 	MaxUSBRules   = 8
 	PolicyVersion = 1
+
+	CWDSource     = "cwd"
+	FullPortFirst = 0
+	FullPortLast  = 65535
+	UnknownPort   = -1
 )
 
 var (
@@ -41,11 +46,27 @@ type Share struct {
 	ID     string `json:"id"`
 }
 
+type NetworkAction string
+
+const (
+	NetworkAllow NetworkAction = "allow"
+	NetworkDeny  NetworkAction = "deny"
+)
+
+// PortRange is an inclusive port interval. Port 0 is valid (for example in
+// socket APIs where port 0 requests an ephemeral port).
+type PortRange struct {
+	From int `json:"from"`
+	To   int `json:"to"`
+}
+
 type NetworkRule struct {
-	ID    string `json:"id"`
-	Host  string `json:"host,omitempty"`
-	CIDR  string `json:"cidr,omitempty"`
-	Ports []int  `json:"ports"`
+	ID         string        `json:"id"`
+	Action     NetworkAction `json:"action"`
+	Host       string        `json:"host,omitempty"`
+	CIDR       string        `json:"cidr,omitempty"`
+	Ports      []int         `json:"ports,omitempty"`
+	PortRanges []PortRange   `json:"port_ranges,omitempty"`
 }
 
 type USBRule struct {
@@ -74,6 +95,7 @@ func (p Policy) Clone() Policy {
 	q.Network = make([]NetworkRule, len(p.Network))
 	for i, r := range p.Network {
 		r.Ports = append([]int(nil), r.Ports...)
+		r.PortRanges = append([]PortRange(nil), r.PortRanges...)
 		q.Network[i] = r
 	}
 	q.USB = append([]USBRule(nil), p.USB...)
@@ -162,6 +184,12 @@ func Normalize(p Policy) (Policy, error) {
 // NormalizeShare validates syntax only. Existing share sources may disappear
 // without blocking load or revocation; adding a share checks the source with
 // ValidateNewShareSource.
+// IsCWDSource reports whether source is the special source token "cwd". It
+// resolves to the working directory of the running omp-sandbox supervisor.
+func IsCWDSource(source string) bool {
+	return strings.EqualFold(strings.TrimSpace(source), CWDSource)
+}
+
 func NormalizeShare(s Share) (Share, error) {
 	if !shareNameRe.MatchString(s.Name) {
 		return s, fmt.Errorf("invalid share name %q (use [a-z0-9][a-z0-9_-]{0,31})", s.Name)
@@ -169,18 +197,25 @@ func NormalizeShare(s Share) (Share, error) {
 	if s.Mode != RO && s.Mode != RW {
 		return s, fmt.Errorf("invalid share mode %q", s.Mode)
 	}
-	if !filepath.IsAbs(s.Source) {
-		return s, fmt.Errorf("share source must be an absolute path: %q", s.Source)
+	if IsCWDSource(s.Source) {
+		s.Source = CWDSource
+	} else {
+		if !filepath.IsAbs(s.Source) {
+			return s, fmt.Errorf("share source must be an absolute path or %q: %q", CWDSource, s.Source)
+		}
+		s.Source = filepath.Clean(s.Source)
 	}
-	s.Source = filepath.Clean(s.Source)
 	s.ID = "fs-" + shortHash(s.Name+"\x00"+s.Source)
 	return s, nil
 }
 
 // ValidateShareSource checks only the new source directory when adding a share.
 func ValidateNewShareSource(source string) (string, error) {
+	if IsCWDSource(source) {
+		return CWDSource, nil
+	}
 	if !filepath.IsAbs(source) {
-		return "", fmt.Errorf("share source must be an absolute path: %q", source)
+		return "", fmt.Errorf("share source must be an absolute path or %q: %q", CWDSource, source)
 	}
 	canon, err := filepath.EvalSymlinks(source)
 	if err != nil {
@@ -201,39 +236,55 @@ func ValidateNewShareSource(source string) (string, error) {
 func ValidatePolicyFilesystem(p Policy) error { return nil }
 
 func NormalizeNetworkRule(r NetworkRule) (NetworkRule, error) {
+	if r.Action == "" {
+		r.Action = NetworkAllow
+	}
+	if r.Action != NetworkAllow && r.Action != NetworkDeny {
+		return r, fmt.Errorf("invalid network rule action %q (use allow or deny)", r.Action)
+	}
 	if (r.Host == "") == (r.CIDR == "") {
 		return r, errors.New("network rule needs exactly one of host or cidr")
 	}
-	if len(r.Ports) == 0 {
-		return r, errors.New("network rule needs at least one port")
+	ports, ranges, err := normalizePortSets(r.Ports, r.PortRanges)
+	if err != nil {
+		return r, err
 	}
-	ports := map[int]bool{}
-	out := make([]int, 0, len(r.Ports))
-	for _, port := range r.Ports {
-		if port < 1 || port > 65535 {
-			return r, fmt.Errorf("invalid port %d (must be 1-65535)", port)
-		}
-		if !ports[port] {
-			ports[port] = true
-			out = append(out, port)
-		}
-	}
-	sort.Ints(out)
-	r.Ports = out
+	r.Ports = ports
+	r.PortRanges = ranges
 	if r.Host != "" {
-		h, err := NormalizeHost(r.Host)
-		if err != nil {
-			return r, err
+		raw := strings.TrimSpace(r.Host)
+		if addr, err := netip.ParseAddr(raw); err == nil {
+			addr = addr.Unmap()
+			if !addr.Is4() {
+				return r, fmt.Errorf("only IPv4 host addresses are supported: %q", r.Host)
+			}
+			r.Host = addr.String()
+		} else {
+			h, err := NormalizeHost(r.Host)
+			if err != nil {
+				return r, err
+			}
+			r.Host = h
 		}
-		r.Host = h
 		r.CIDR = ""
 	} else {
 		c, err := NormalizeCIDR(r.CIDR)
 		if err != nil {
 			return r, err
 		}
-		r.CIDR = c
-		r.Host = ""
+		prefix, err := netip.ParsePrefix(c)
+		if err != nil {
+			return r, err
+		}
+		if prefix.Bits() == 32 {
+			// A single-address network is a host rule, so host rules take
+			// precedence over broader network rules consistently.
+			r.Host = prefix.Addr().Unmap().String()
+			r.CIDR = ""
+		} else {
+			r.CIDR = c
+			r.Host = ""
+		}
 	}
 	r.ID = "net-" + shortHash(r.semanticKey())
 	return r, nil
@@ -289,27 +340,174 @@ func NormalizeCIDR(s string) (string, error) {
 	return p.Masked().String(), nil
 }
 
-func ParsePorts(s string) ([]int, error) {
+// ParsePortRanges parses comma/space-separated ports and inclusive ranges such
+// as "80,443,8000-9000". An empty value means the full range 0-65535. Single
+// ports are returned in Ports and multi-port spans in PortRanges, both in
+// canonical disjoint form.
+func ParsePortRanges(s string) ([]int, []PortRange, error) {
 	fields := strings.FieldsFunc(s, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n'
 	})
 	if len(fields) == 0 {
-		return nil, errors.New("ports cannot be empty")
+		return nil, []PortRange{{From: FullPortFirst, To: FullPortLast}}, nil
 	}
-	seen := map[int]bool{}
 	ports := make([]int, 0, len(fields))
-	for _, f := range fields {
-		n, err := strconv.Atoi(strings.TrimSpace(f))
-		if err != nil || n < 1 || n > 65535 {
-			return nil, fmt.Errorf("invalid port %q (must be 1-65535)", f)
+	ranges := make([]PortRange, 0, len(fields))
+	for _, raw := range fields {
+		f := strings.TrimSpace(raw)
+		if f == "" {
+			continue
 		}
-		if !seen[n] {
-			seen[n] = true
-			ports = append(ports, n)
+		if strings.Contains(f, "-") {
+			parts := strings.Split(f, "-")
+			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+				return nil, nil, fmt.Errorf("invalid port range %q", f)
+			}
+			from, err := parsePortNumber(parts[0], f)
+			if err != nil {
+				return nil, nil, err
+			}
+			to, err := parsePortNumber(parts[1], f)
+			if err != nil {
+				return nil, nil, err
+			}
+			if from > to {
+				return nil, nil, fmt.Errorf("invalid port range %q: %d > %d", f, from, to)
+			}
+			ranges = append(ranges, PortRange{From: from, To: to})
+			continue
+		}
+		p, err := parsePortNumber(f, f)
+		if err != nil {
+			return nil, nil, err
+		}
+		ports = append(ports, p)
+	}
+	return normalizePortSets(ports, ranges)
+}
+
+func parsePortNumber(s, original string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, fmt.Errorf("invalid port %q", original)
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, fmt.Errorf("invalid port %q (must be 0-65535)", original)
 		}
 	}
-	sort.Ints(ports)
-	return ports, nil
+	n, err := strconv.Atoi(s)
+	if err != nil || n < FullPortFirst || n > FullPortLast {
+		return 0, fmt.Errorf("invalid port %q (must be 0-65535)", original)
+	}
+	return n, nil
+}
+
+func normalizePortSets(ports []int, ranges []PortRange) ([]int, []PortRange, error) {
+	intervals := make([]PortRange, 0, len(ports)+len(ranges))
+	for _, p := range ports {
+		if p < FullPortFirst || p > FullPortLast {
+			return nil, nil, fmt.Errorf("invalid port %d (must be 0-65535)", p)
+		}
+		intervals = append(intervals, PortRange{From: p, To: p})
+	}
+	for _, r := range ranges {
+		if r.From < FullPortFirst || r.To > FullPortLast || r.From > r.To {
+			return nil, nil, fmt.Errorf("invalid port range %d-%d (must satisfy 0 <= from <= to <= 65535)", r.From, r.To)
+		}
+		intervals = append(intervals, r)
+	}
+	if len(intervals) == 0 {
+		intervals = append(intervals, PortRange{From: FullPortFirst, To: FullPortLast})
+	}
+	sort.Slice(intervals, func(i, j int) bool {
+		if intervals[i].From == intervals[j].From {
+			return intervals[i].To < intervals[j].To
+		}
+		return intervals[i].From < intervals[j].From
+	})
+	merged := make([]PortRange, 0, len(intervals))
+	for _, r := range intervals {
+		if len(merged) == 0 || r.From > merged[len(merged)-1].To+1 {
+			merged = append(merged, r)
+			continue
+		}
+		if r.To > merged[len(merged)-1].To {
+			merged[len(merged)-1].To = r.To
+		}
+	}
+	outPorts := []int{}
+	outRanges := []PortRange{}
+	for _, r := range merged {
+		if r.From == r.To {
+			outPorts = append(outPorts, r.From)
+		} else {
+			outRanges = append(outRanges, r)
+		}
+	}
+	return outPorts, outRanges, nil
+}
+
+// PortIntervals returns all ports covered by r in sorted canonical intervals.
+func (r NetworkRule) PortIntervals() []PortRange {
+	intervals := make([]PortRange, 0, len(r.Ports)+len(r.PortRanges))
+	for _, p := range r.Ports {
+		intervals = append(intervals, PortRange{From: p, To: p})
+	}
+	for _, pr := range r.PortRanges {
+		intervals = append(intervals, pr)
+	}
+	if len(intervals) == 0 {
+		return []PortRange{{From: FullPortFirst, To: FullPortLast}}
+	}
+	sort.Slice(intervals, func(i, j int) bool {
+		if intervals[i].From == intervals[j].From {
+			return intervals[i].To < intervals[j].To
+		}
+		return intervals[i].From < intervals[j].From
+	})
+	merged := make([]PortRange, 0, len(intervals))
+	for _, p := range intervals {
+		if len(merged) == 0 || p.From > merged[len(merged)-1].To+1 {
+			merged = append(merged, p)
+			continue
+		}
+		if p.To > merged[len(merged)-1].To {
+			merged[len(merged)-1].To = p.To
+		}
+	}
+	return merged
+}
+
+// ContainsPort reports whether port is included in the rule's ports/ranges.
+func (r NetworkRule) ContainsPort(port int) bool {
+	if len(r.Ports) == 0 && len(r.PortRanges) == 0 {
+		return port >= FullPortFirst && port <= FullPortLast
+	}
+	for _, p := range r.Ports {
+		if p == port {
+			return true
+		}
+	}
+	for _, pr := range r.PortRanges {
+		if port >= pr.From && port <= pr.To {
+			return true
+		}
+	}
+	return false
+}
+
+// PortsString formats the rule ports compactly, e.g. "80,443,8000-9000".
+func (r NetworkRule) PortsString() string {
+	parts := make([]string, 0, len(r.PortRanges)+len(r.Ports))
+	for _, pr := range r.PortIntervals() {
+		if pr.From == pr.To {
+			parts = append(parts, strconv.Itoa(pr.From))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d-%d", pr.From, pr.To))
+		}
+	}
+	return strings.Join(parts, ",")
 }
 
 func NormalizeUSBRule(r USBRule) (USBRule, error) {
@@ -363,14 +561,15 @@ func ValidateUSBSysfsPort(port string) error {
 }
 
 func (r NetworkRule) semanticKey() string {
-	ps := make([]string, len(r.Ports))
-	for i, p := range r.Ports {
-		ps[i] = strconv.Itoa(p)
+	ports := r.PortsString()
+	action := string(r.Action)
+	if action == "" {
+		action = string(NetworkAllow)
 	}
 	if r.Host != "" {
-		return "host=" + r.Host + "|ports=" + strings.Join(ps, ",")
+		return "action=" + action + "|host=" + r.Host + "|ports=" + ports
 	}
-	return "cidr=" + r.CIDR + "|ports=" + strings.Join(ps, ",")
+	return "action=" + action + "|cidr=" + r.CIDR + "|ports=" + ports
 }
 
 func (r USBRule) semanticKey() string {
@@ -394,15 +593,39 @@ func HostnameMatches(pattern, host string) bool {
 	return host == pattern
 }
 
-func RuleMatchesHostPort(r NetworkRule, host string, port int) bool {
-	if r.Host == "" || !containsPort(r.Ports, port) {
+func networkHostIP(host string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	if !addr.Is4() {
+		return netip.Addr{}, false
+	}
+	return addr, true
+}
+
+// RuleMatchesHostPort matches a hostname/wildcard host rule against a DNS
+// hostname. Exact-IP host rules are matched only against resolved addresses.
+func ruleMatchesHostname(r NetworkRule, host string) bool {
+	if r.Host == "" {
+		return false
+	}
+	if _, ok := networkHostIP(r.Host); ok {
 		return false
 	}
 	return HostnameMatches(r.Host, host)
 }
 
+func RuleMatchesHostPort(r NetworkRule, host string, port int) bool {
+	if !r.ContainsPort(port) {
+		return false
+	}
+	return ruleMatchesHostname(r, host)
+}
+
 func RuleMatchesCIDRPort(r NetworkRule, addr netip.Addr, port int) bool {
-	if r.CIDR == "" || !containsPort(r.Ports, port) {
+	if r.CIDR == "" || !r.ContainsPort(port) {
 		return false
 	}
 	p, err := netip.ParsePrefix(r.CIDR)
@@ -412,53 +635,253 @@ func RuleMatchesCIDRPort(r NetworkRule, addr netip.Addr, port int) bool {
 	return p.Contains(addr.Unmap())
 }
 
-func containsPort(ports []int, port int) bool {
-	for _, p := range ports {
-		if p == port {
-			return true
-		}
+// RuleMatchesAddressPort matches a rule whose target is an address: either an
+// exact-IPv4 host rule or a network CIDR rule.
+func RuleMatchesAddressPort(r NetworkRule, addr netip.Addr, port int) bool {
+	if !r.ContainsPort(port) || !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.Is4() {
+		return false
+	}
+	if r.Host != "" {
+		ip, ok := networkHostIP(r.Host)
+		return ok && ip == addr
+	}
+	if r.CIDR != "" {
+		p, err := netip.ParsePrefix(r.CIDR)
+		return err == nil && p.Contains(addr)
 	}
 	return false
 }
 
-func HostAllowed(p Policy, host string, port int) bool {
-	for _, r := range p.Network {
-		if RuleMatchesHostPort(r, host, port) {
-			return true
-		}
+func mergeIntervals(intervals []PortRange) []PortRange {
+	if len(intervals) == 0 {
+		return nil
 	}
-	return false
-}
-
-func CIDRAllowed(p Policy, addr netip.Addr, port int) (string, bool) {
-	for _, r := range p.Network {
-		if RuleMatchesCIDRPort(r, addr, port) {
-			return r.ID, true
+	out := append([]PortRange(nil), intervals...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].From == out[j].From {
+			return out[i].To < out[j].To
 		}
-	}
-	return "", false
-}
-
-func CIDRCoversAddressAnyPort(p Policy, addr netip.Addr) bool {
-	for _, r := range p.Network {
-		if r.CIDR == "" {
+		return out[i].From < out[j].From
+	})
+	merged := make([]PortRange, 0, len(out))
+	for _, r := range out {
+		if len(merged) == 0 || r.From > merged[len(merged)-1].To+1 {
+			merged = append(merged, r)
 			continue
 		}
-		pfx, err := netip.ParsePrefix(r.CIDR)
-		if err == nil && addr.Is4() && pfx.Contains(addr.Unmap()) {
+		if r.To > merged[len(merged)-1].To {
+			merged[len(merged)-1].To = r.To
+		}
+	}
+	return merged
+}
+
+func intervalsHaveAllowedPort(allowed, denied []PortRange) bool {
+	allowed = mergeIntervals(allowed)
+	denied = mergeIntervals(denied)
+	for _, a := range allowed {
+		cursor := a.From
+		for _, d := range denied {
+			if d.To < cursor {
+				continue
+			}
+			if d.From > a.To {
+				break
+			}
+			if d.From > cursor {
+				return true
+			}
+			if d.To+1 > cursor {
+				cursor = d.To + 1
+			}
+			if cursor > a.To {
+				break
+			}
+		}
+		if cursor <= a.To {
 			return true
 		}
 	}
 	return false
 }
 
-func FirstHostRule(p Policy, host string, port int) (string, bool) {
+// HostnameAllowed evaluates only hostname host rules (no network fallback).
+// Within the host layer deny takes precedence over allow.
+func HostnameAllowed(p Policy, host string, port int) bool {
+	allowed := false
 	for _, r := range p.Network {
-		if RuleMatchesHostPort(r, host, port) {
-			return r.ID, true
+		if !RuleMatchesHostPort(r, host, port) {
+			continue
+		}
+		if r.Action == NetworkDeny {
+			return false
+		}
+		if r.Action == NetworkAllow || r.Action == "" {
+			allowed = true
 		}
 	}
+	return allowed
+}
+
+// HostnameLookupAllowed answers whether a hostname request may proceed to DNS
+// resolution for port. Pass UnknownPort (-1) when the port is not yet known; it
+// reports whether any concrete port would allow the hostname.
+//
+// A hostname deny rule for the requested port always wins. Otherwise a matching
+// hostname allow rule allows resolution, and an allow network rule with that
+// port also allows resolution so resolved addresses can be checked against the
+// network layer.
+func HostnameLookupAllowed(p Policy, host string, port int) bool {
+	if port != UnknownPort {
+		hostAllowed := false
+		for _, r := range p.Network {
+			if !RuleMatchesHostPort(r, host, port) {
+				continue
+			}
+			if r.Action == NetworkDeny {
+				return false
+			}
+			if r.Action == NetworkAllow || r.Action == "" {
+				hostAllowed = true
+			}
+		}
+		if hostAllowed {
+			return true
+		}
+		for _, r := range p.Network {
+			if r.CIDR != "" && r.ContainsPort(port) && (r.Action == NetworkAllow || r.Action == "") {
+				return true
+			}
+		}
+		return false
+	}
+	allowed := []PortRange{}
+	denied := []PortRange{}
+	for _, r := range p.Network {
+		if r.Host != "" && ruleMatchesHostname(r, host) {
+			if r.Action == NetworkDeny {
+				denied = append(denied, r.PortIntervals()...)
+				continue
+			}
+			if r.Action == NetworkAllow || r.Action == "" {
+				allowed = append(allowed, r.PortIntervals()...)
+			}
+			continue
+		}
+		if r.CIDR != "" && (r.Action == NetworkAllow || r.Action == "") {
+			allowed = append(allowed, r.PortIntervals()...)
+		}
+	}
+	return intervalsHaveAllowedPort(allowed, denied)
+}
+
+// HostnameAllowRuleAnyPort reports whether a hostname allow rule matches host.
+func HostnameAllowRuleAnyPort(p Policy, host string) bool {
+	for _, r := range p.Network {
+		if r.Host != "" && ruleMatchesHostname(r, host) && (r.Action == NetworkAllow || r.Action == "") {
+			return true
+		}
+	}
+	return false
+}
+
+// NetworkAllowCoversAddressAnyPort reports whether an allow network rule
+// contains addr on any port.
+func NetworkAllowCoversAddressAnyPort(p Policy, addr netip.Addr) bool {
+	for _, r := range p.Network {
+		if r.CIDR == "" || (r.Action != NetworkAllow && r.Action != "") {
+			continue
+		}
+		p, err := netip.ParsePrefix(r.CIDR)
+		if err == nil && addr.Is4() && p.Contains(addr.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+// DestinationDecision evaluates destination policy with this precedence:
+//  1. Host rules (hostname, wildcard, exact IPv4) override every network rule.
+//  2. Within hosts, any matching deny beats every matching allow.
+//  3. Otherwise network CIDR rules apply, with deny beating allow.
+//  4. Unmatched destinations are denied.
+//
+// hostname may be empty for literal-IP destinations; addr may be invalid when
+// only a hostname has been checked before DNS resolution.
+func DestinationDecision(p Policy, hostname string, addr netip.Addr, port int) (string, bool) {
+	if addr.IsValid() {
+		addr = addr.Unmap()
+	}
+	var hostAllowID, hostDenyID string
+	for _, r := range p.Network {
+		if r.Host == "" {
+			continue
+		}
+		matched := false
+		if hostname != "" && RuleMatchesHostPort(r, hostname, port) {
+			matched = true
+		}
+		if addr.IsValid() && RuleMatchesAddressPort(r, addr, port) {
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		if r.Action == NetworkDeny {
+			if hostDenyID == "" {
+				hostDenyID = r.ID
+			}
+			continue
+		}
+		if r.Action == NetworkAllow || r.Action == "" {
+			if hostAllowID == "" {
+				hostAllowID = r.ID
+			}
+		}
+	}
+	if hostDenyID != "" {
+		return hostDenyID, false
+	}
+	if hostAllowID != "" {
+		return hostAllowID, true
+	}
+
+	if !addr.IsValid() || !addr.Is4() {
+		return "", false
+	}
+	var netAllowID, netDenyID string
+	for _, r := range p.Network {
+		if r.CIDR == "" || !RuleMatchesCIDRPort(r, addr, port) {
+			continue
+		}
+		if r.Action == NetworkDeny {
+			if netDenyID == "" {
+				netDenyID = r.ID
+			}
+			continue
+		}
+		if r.Action == NetworkAllow || r.Action == "" {
+			if netAllowID == "" {
+				netAllowID = r.ID
+			}
+		}
+	}
+	if netDenyID != "" {
+		return netDenyID, false
+	}
+	if netAllowID != "" {
+		return netAllowID, true
+	}
 	return "", false
+}
+
+func DestinationAllowed(p Policy, hostname string, addr netip.Addr, port int) bool {
+	_, ok := DestinationDecision(p, hostname, addr, port)
+	return ok
 }
 
 // AddNetworkRule appends one rule unless an equivalent canonical rule exists.
@@ -672,7 +1095,8 @@ func ValidateAll(p Policy) error {
 	}
 	names := map[string]bool{}
 	for _, s := range p.Shares {
-		if !shareNameRe.MatchString(s.Name) || (s.Mode != RO && s.Mode != RW) || !filepath.IsAbs(s.Source) {
+		validSource := IsCWDSource(s.Source) || filepath.IsAbs(s.Source)
+		if !shareNameRe.MatchString(s.Name) || (s.Mode != RO && s.Mode != RW) || !validSource {
 			return fmt.Errorf("invalid share %q", s.Name)
 		}
 		if names[s.Name] {
@@ -681,8 +1105,18 @@ func ValidateAll(p Policy) error {
 		names[s.Name] = true
 	}
 	for _, r := range p.Network {
-		if (r.Host == "") == (r.CIDR == "") || len(r.Ports) == 0 {
+		if (r.Host == "") == (r.CIDR == "") {
 			return errors.New("invalid network rule")
+		}
+		for _, port := range r.Ports {
+			if port < FullPortFirst || port > FullPortLast {
+				return fmt.Errorf("invalid network port %d", port)
+			}
+		}
+		for _, pr := range r.PortRanges {
+			if pr.From < FullPortFirst || pr.To > FullPortLast || pr.From > pr.To {
+				return fmt.Errorf("invalid network port range %d-%d", pr.From, pr.To)
+			}
 		}
 	}
 	for _, r := range p.USB {

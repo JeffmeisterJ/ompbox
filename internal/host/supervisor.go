@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type Supervisor struct {
 	dataRoot    string
 	runtimeRoot string
 	name        string
+	cwd         string
 	spec        protocol.InstanceSpec
 	engine      VMBackend
 
@@ -56,6 +58,7 @@ type NewSupervisorParams struct {
 	DataRoot    string
 	RuntimeRoot string
 	Name        string
+	CWD         string    // optional; defaults to the process working directory
 	Engine      VMBackend // optional for tests
 }
 
@@ -75,10 +78,23 @@ func NewSupervisor(p NewSupervisorParams) (*Supervisor, error) {
 	if eng == nil {
 		eng = NewEngine(p.DataRoot, p.RuntimeRoot, p.Name)
 	}
+	cwd := p.CWD
+	if cwd == "" {
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("resolve working directory: %w", err)
+		}
+	}
+	absCwd, err := filepath.Abs(cwd)
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory %q: %w", cwd, err)
+	}
 	s := &Supervisor{
 		dataRoot:    p.DataRoot,
 		runtimeRoot: p.RuntimeRoot,
 		name:        p.Name,
+		cwd:         filepath.Clean(absCwd),
 		spec:        spec,
 		engine:      eng,
 		pol:         pol,
@@ -512,7 +528,7 @@ func (s *Supervisor) handleLocked(method protocol.Method, raw json.RawMessage) (
 		if err := decodeParams(raw, &p); err != nil {
 			return protocol.Response{}, false, err
 		}
-		next, changed, err := policy.AddNetworkRule(&s.pol, policy.NetworkRule{Host: p.Host, CIDR: p.CIDR, Ports: p.Ports})
+		next, changed, err := policy.AddNetworkRule(&s.pol, policy.NetworkRule{Action: p.Action, Host: p.Host, CIDR: p.CIDR, Ports: p.Ports, PortRanges: p.PortRanges})
 		if err != nil {
 			return protocol.Response{}, false, err
 		}
@@ -543,6 +559,27 @@ func (s *Supervisor) handleLocked(method protocol.Method, raw json.RawMessage) (
 		s.pol = next
 		s.touchedLocked()
 		s.addEventLocked("info", "desired network rule "+p.ID+" removed")
+		s.reconcileIfRunningLocked()
+		return protocol.Response{OK: true}, false, nil
+	case protocol.MethodApplyPolicy:
+		var p protocol.ApplyPolicyParams
+		if err := decodeParams(raw, &p); err != nil {
+			return protocol.Response{}, false, err
+		}
+		next, changed, err := policy.ReplacePolicy(s.pol, p.Policy)
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		if !changed {
+			s.addEventLocked("info", "desired policy replacement is a no-op")
+			return protocol.Response{OK: true}, false, nil
+		}
+		if err := store.SavePolicy(s.dataRoot, s.name, next); err != nil {
+			return protocol.Response{}, false, fmt.Errorf("save policy: %w", err)
+		}
+		s.pol = next
+		s.touchedLocked()
+		s.addEventLocked("info", fmt.Sprintf("desired policy replaced (generation %d)", next.Generation))
 		s.reconcileIfRunningLocked()
 		return protocol.Response{OK: true}, false, nil
 	case protocol.MethodAuthorizeUSB:
@@ -644,6 +681,26 @@ func (s *Supervisor) authorizeUSBLocked(sel protocol.USBSelector) error {
 	return nil
 }
 
+// resolveShareSource maps the special "cwd" share source to the working
+// directory captured when this supervisor started. Ordinary sources are
+// already absolute paths.
+func (s *Supervisor) resolveShareSource(source string) (string, error) {
+	if !policy.IsCWDSource(source) {
+		return source, nil
+	}
+	if s.cwd == "" {
+		return "", errors.New("cwd share source unavailable: supervisor working directory is unknown")
+	}
+	fi, err := os.Stat(s.cwd)
+	if err != nil {
+		return "", fmt.Errorf("cwd share source %s: %w", s.cwd, err)
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("cwd share source %s is not a directory", s.cwd)
+	}
+	return s.cwd, nil
+}
+
 func (s *Supervisor) reconcileIfRunningLocked() {
 	if s.state != protocol.StateRunning || !s.engine.Running() {
 		return
@@ -713,6 +770,21 @@ func (s *Supervisor) reconcileLocked(ctx context.Context) {
 	// before any guest-side filesystem/USB mutation begins.
 	s.engine.SetNetworkPolicy(p, p.Generation)
 
+	resolvedShares := make(map[string]policy.Share, len(p.Shares))
+	resolvedList := make([]policy.Share, 0, len(p.Shares))
+	unresolvedShares := map[string]bool{}
+	for _, sh := range p.Shares {
+		resolved, err := s.resolveShareSource(sh.Source)
+		if err != nil {
+			s.recordErrorLocked(sh.Name, err.Error())
+			unresolvedShares[sh.Name] = true
+			continue
+		}
+		sh.Source = resolved
+		resolvedShares[sh.Name] = sh
+		resolvedList = append(resolvedList, sh)
+	}
+
 	// Snapshot active state and current USB devices.
 	activeSharesList := s.engine.ActiveShares()
 	activeShares := make(map[string]ShareState, len(activeSharesList))
@@ -735,10 +807,6 @@ func (s *Supervisor) reconcileLocked(ctx context.Context) {
 	}
 
 	// 2. Revoke/downgrade filesystem grants that were removed or changed.
-	desiredShares := map[string]policy.Share{}
-	for _, sh := range p.Shares {
-		desiredShares[sh.Name] = sh
-	}
 	names := make([]string, 0, len(activeShares))
 	for name := range activeShares {
 		names = append(names, name)
@@ -746,7 +814,12 @@ func (s *Supervisor) reconcileLocked(ctx context.Context) {
 	sort.Strings(names)
 	for _, name := range names {
 		a := activeShares[name]
-		want, ok := desiredShares[name]
+		if unresolvedShares[name] {
+			// Keep the old mount while showing the resolution error; a later
+			// successful resolution will reconcile it.
+			continue
+		}
+		want, ok := resolvedShares[name]
 		if ok && want.Source == a.Source && want.Mode == a.Mode {
 			s.recordErrorLocked(name, "")
 			continue
@@ -790,7 +863,7 @@ func (s *Supervisor) reconcileLocked(ctx context.Context) {
 	}
 
 	// 4. Add or upgrade filesystem grants after revocations.
-	for _, sh := range p.Shares {
+	for _, sh := range resolvedList {
 		if _, stillActive := activeShares[sh.Name]; stillActive {
 			continue
 		}
@@ -974,6 +1047,7 @@ func (s *Supervisor) snapshotLocked() *protocol.Snapshot {
 	for _, sh := range p.Shares {
 		item := protocol.ItemStatus{Kind: "filesystem", ID: sh.ID, Name: sh.Name, Desired: string(sh.Mode) + " " + sh.Source}
 		active, has := activeShares[sh.Name]
+		resolved, resolveErr := s.resolveShareSource(sh.Source)
 		switch {
 		case s.fsErrors[sh.Name] != "":
 			item.State = "failed"
@@ -983,7 +1057,15 @@ func (s *Supervisor) snapshotLocked() *protocol.Snapshot {
 			} else {
 				item.Actual = "not mounted"
 			}
-		case has && active.Source == sh.Source && active.Mode == sh.Mode:
+		case resolveErr != nil:
+			item.State = "failed"
+			item.Error = resolveErr.Error()
+			if has {
+				item.Actual = "mounted " + string(active.Mode) + " " + active.Source
+			} else {
+				item.Actual = "not mounted"
+			}
+		case has && active.Source == resolved && active.Mode == sh.Mode:
 			item.State = "mounted"
 			item.Actual = "mounted " + string(active.Mode) + " " + active.Source
 		default:
@@ -1206,12 +1288,15 @@ func (s *Supervisor) deviceRowLocked(d usb.Device, matchings []usb.Matching, act
 }
 
 func networkTarget(r policy.NetworkRule) string {
-	ports := make([]string, len(r.Ports))
-	for i, p := range r.Ports {
-		ports[i] = fmt.Sprint(p)
+	action := r.Action
+	if action == "" {
+		action = policy.NetworkAllow
 	}
+	kind := "network"
+	target := r.CIDR
 	if r.Host != "" {
-		return r.Host + " ports " + strings.Join(ports, ",")
+		kind = "host"
+		target = r.Host
 	}
-	return r.CIDR + " ports " + strings.Join(ports, ",")
+	return fmt.Sprintf("%s %s %s ports %s", action, kind, target, r.PortsString())
 }

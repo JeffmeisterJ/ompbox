@@ -432,7 +432,6 @@ func TestParseAuthorityStrict(t *testing.T) {
 		"example.com",
 		":443",
 		"example.com:",
-		"example.com:0",
 		"example.com:65536",
 		"example.com:abc",
 		"user@example.com:443",
@@ -456,10 +455,11 @@ func TestParseAuthorityLoose(t *testing.T) {
 		host string
 		port int
 	}{
-		{in: "example.com", host: "example.com", port: 0},
+		{in: "example.com", host: "example.com", port: -1},
 		{in: "example.com:80", host: "example.com", port: 80},
 		{in: "  Example.COM:8080  ", host: "Example.COM", port: 8080},
-		{in: "127.0.0.1", host: "127.0.0.1", port: 0},
+		{in: "127.0.0.1", host: "127.0.0.1", port: -1},
+		{in: "example.com:0", host: "example.com", port: 0},
 	}
 	for _, tc := range valid {
 		host, port, ok := parseAuthorityLoose(tc.in)
@@ -471,7 +471,6 @@ func TestParseAuthorityLoose(t *testing.T) {
 		"",
 		"   ",
 		"example.com:",
-		"example.com:0",
 		"example.com:65536",
 		"example.com:abc",
 		"user@example.com",
@@ -649,37 +648,6 @@ func TestResolveAndDialHostRule(t *testing.T) {
 func TestResolveAndDialRejectsDisallowed(t *testing.T) {
 	const host = "example.com"
 
-	t.Run("private address without CIDR", func(t *testing.T) {
-		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
-			host: {netip.MustParseAddr("10.0.0.1")},
-		}}
-		dial := &fakeEchoDialer{}
-		p := testPolicyWithNetwork(t, policy.NetworkRule{Host: host, Ports: []int{443}})
-		e := NewEgress(res, dial)
-		e.SetPolicy(p, 1)
-		clientConn, serverConn := net.Pipe()
-		defer clientConn.Close()
-		defer serverConn.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		up, f, code, err := e.resolveAndDial(ctx, serverConn, host, netip.Addr{}, 443)
-		if f != nil {
-			e.unregisterFlow(f)
-		}
-		if up != nil {
-			_ = up.Close()
-		}
-		if err == nil || code != 403 || up != nil || f != nil {
-			t.Fatalf("resolveAndDial private = (code=%d, up=%v, flow=%v, err=%v), want denial", code, up, f, err)
-		}
-		if dials := dial.Dials(); len(dials) != 0 {
-			t.Fatalf("private target was dialed: %v", dials)
-		}
-		if calls := res.Calls(); len(calls) != 1 {
-			t.Fatalf("resolver calls = %d, want 1", len(calls))
-		}
-	})
-
 	t.Run("host rule port mismatch", func(t *testing.T) {
 		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
 			host: {netip.MustParseAddr("93.184.216.34")},
@@ -711,12 +679,11 @@ func TestResolveAndDialRejectsDisallowed(t *testing.T) {
 		}
 	})
 
-	t.Run("no usable candidates", func(t *testing.T) {
+	t.Run("no IPv4 candidates", func(t *testing.T) {
 		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
 			host: {
 				netip.MustParseAddr("::1"),
 				netip.MustParseAddr("fc00::1"),
-				netip.MustParseAddr("127.0.0.1"),
 			},
 		}}
 		dial := &fakeEchoDialer{}
@@ -794,22 +761,22 @@ func TestResolveAndDialPrivateWithCIDR(t *testing.T) {
 	}
 }
 
-func TestResolveAndDialSkipsNonGlobalCandidates(t *testing.T) {
+func TestResolveAndDialHostRuleAllowsPrivateAndSkipsIPv6(t *testing.T) {
 	const host = "example.com"
-	const publicIP = "93.184.216.34"
+	const privateIP = "10.0.0.5"
 	res := &fakeNetResolver{addrs: map[string][]netip.Addr{
 		host: {
 			netip.MustParseAddr("::1"),
 			netip.MustParseAddr("fc00::1"),
+			netip.MustParseAddr(privateIP),
 			netip.MustParseAddr("127.0.0.1"),
-			netip.MustParseAddr("10.0.0.5"),
-			netip.MustParseAddr("192.168.1.5"),
-			netip.MustParseAddr("100.64.0.1"),
-			netip.MustParseAddr(publicIP),
 		},
 	}}
 	dial := &fakeEchoDialer{}
-	p := testPolicyWithNetwork(t, policy.NetworkRule{Host: host, Ports: []int{443}})
+	p := testPolicyWithNetwork(t,
+		policy.NetworkRule{Host: host, Ports: []int{443}},
+		policy.NetworkRule{Action: policy.NetworkDeny, CIDR: "10.0.0.0/8", Ports: []int{443}},
+	)
 	e := NewEgress(res, dial)
 	e.SetPolicy(p, 1)
 	clientConn, serverConn := net.Pipe()
@@ -819,7 +786,7 @@ func TestResolveAndDialSkipsNonGlobalCandidates(t *testing.T) {
 	defer cancel()
 	up, f, code, err := e.resolveAndDial(ctx, serverConn, host, netip.Addr{}, 443)
 	if err != nil {
-		t.Fatalf("resolveAndDial mixed addresses: %v", err)
+		t.Fatalf("resolveAndDial host override: %v", err)
 	}
 	if code != 200 || up == nil || f == nil {
 		t.Fatalf("resolveAndDial = (code=%d, up=%v, flow=%v)", code, up, f)
@@ -827,8 +794,8 @@ func TestResolveAndDialSkipsNonGlobalCandidates(t *testing.T) {
 	defer e.unregisterFlow(f)
 	defer up.Close()
 	dials := dial.Dials()
-	if len(dials) != 1 || dials[0] != publicIP+":443" {
-		t.Fatalf("dialed %v, want only [%s:443]", dials, publicIP)
+	if len(dials) != 1 || dials[0] != privateIP+":443" {
+		t.Fatalf("dialed %v, want first IPv4 [%s:443] (host allow overrides network deny)", dials, privateIP)
 	}
 }
 
@@ -1106,4 +1073,138 @@ func TestEgressFlowRetainedWithOverlappingRule(t *testing.T) {
 	if got := len(dial.Dials()); got != 1 {
 		t.Fatalf("dial count = %d, want 1", got)
 	}
+}
+
+func TestEgressProxyAbsoluteHTTPNetworkPrecedence(t *testing.T) {
+	t.Run("network deny beats allow all", func(t *testing.T) {
+		p := testPolicyWithNetwork(t,
+			policy.NetworkRule{Action: policy.NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{80}},
+			policy.NetworkRule{Action: policy.NetworkDeny, CIDR: "172.16.0.0/16", Ports: []int{80}},
+		)
+		res := &fakeNetResolver{}
+		dial := &fakeEchoDialer{}
+		_, proxyPath := startTestEgressProxy(t, res, dial, p)
+
+		allowed := newTestProxyClient(t, proxyPath)
+		raw := []byte("GET http://8.8.8.8/ HTTP/1.1\r\nHost: 8.8.8.8\r\n\r\nallowed")
+		allowed.write(raw)
+		if got := allowed.readExact(len(raw)); !bytes.Equal(got, raw) {
+			t.Fatalf("allowed IP echo mismatch: got %q, want %q", got, raw)
+		}
+		if dials := dial.Dials(); len(dials) != 1 || dials[0] != "8.8.8.8:80" {
+			t.Fatalf("dials after allowed IP = %v, want [8.8.8.8:80]", dials)
+		}
+
+		denied := newTestProxyClient(t, proxyPath)
+		denied.writeString("GET http://172.16.44.107/ HTTP/1.1\r\nHost: 172.16.44.107\r\n\r\n")
+		if code := denied.readStatus(); code != 403 {
+			t.Fatalf("denied IP status = %d, want 403", code)
+		}
+		if dials := dial.Dials(); len(dials) != 1 {
+			t.Fatalf("denied IP was dialed: %v", dials)
+		}
+	})
+
+	t.Run("exact host allow beats network deny", func(t *testing.T) {
+		p := testPolicyWithNetwork(t,
+			policy.NetworkRule{Action: policy.NetworkDeny, CIDR: "172.16.0.0/16", Ports: []int{80}},
+			policy.NetworkRule{Action: policy.NetworkAllow, Host: "172.16.44.107", Ports: []int{80}},
+		)
+		res := &fakeNetResolver{}
+		dial := &fakeEchoDialer{}
+		_, proxyPath := startTestEgressProxy(t, res, dial, p)
+
+		allowed := newTestProxyClient(t, proxyPath)
+		raw := []byte("GET http://172.16.44.107/ HTTP/1.1\r\nHost: 172.16.44.107\r\n\r\nok")
+		allowed.write(raw)
+		if got := allowed.readExact(len(raw)); !bytes.Equal(got, raw) {
+			t.Fatalf("host override echo mismatch: got %q, want %q", got, raw)
+		}
+		if dials := dial.Dials(); len(dials) != 1 || dials[0] != "172.16.44.107:80" {
+			t.Fatalf("dials after host override = %v, want [172.16.44.107:80]", dials)
+		}
+
+		denied := newTestProxyClient(t, proxyPath)
+		denied.writeString("GET http://172.16.44.108/ HTTP/1.1\r\nHost: 172.16.44.108\r\n\r\n")
+		if code := denied.readStatus(); code != 403 {
+			t.Fatalf("other denied host status = %d, want 403", code)
+		}
+		if dials := dial.Dials(); len(dials) != 1 {
+			t.Fatalf("other host was dialed: %v", dials)
+		}
+	})
+}
+
+func TestEgressProxyHostnamePrecedenceAndNetworkAllow(t *testing.T) {
+	const blockedHost = "blocked.example.com"
+	t.Run("hostname deny beats allow all", func(t *testing.T) {
+		p := testPolicyWithNetwork(t,
+			policy.NetworkRule{Action: policy.NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{443}},
+			policy.NetworkRule{Action: policy.NetworkDeny, Host: blockedHost, Ports: []int{443}},
+		)
+		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
+			blockedHost: {netip.MustParseAddr("93.184.216.34")},
+		}}
+		dial := &fakeEchoDialer{}
+		_, proxyPath := startTestEgressProxy(t, res, dial, p)
+		c := newTestProxyClient(t, proxyPath)
+		c.writeString("CONNECT " + blockedHost + ":443 HTTP/1.1\r\nHost: " + blockedHost + ":443\r\n\r\n")
+		if code := c.readStatus(); code != 403 {
+			t.Fatalf("denied hostname status = %d, want 403", code)
+		}
+		if calls := res.Calls(); len(calls) != 0 {
+			t.Fatalf("denied hostname resolved %v", calls)
+		}
+		if dials := dial.Dials(); len(dials) != 0 {
+			t.Fatalf("denied hostname dialed %v", dials)
+		}
+	})
+
+	t.Run("hostname allow beats network deny", func(t *testing.T) {
+		const host = "allowed.example.com"
+		const resolvedIP = "93.184.216.34"
+		p := testPolicyWithNetwork(t,
+			policy.NetworkRule{Action: policy.NetworkDeny, CIDR: "93.184.216.0/24", Ports: []int{443}},
+			policy.NetworkRule{Action: policy.NetworkAllow, Host: host, Ports: []int{443}},
+		)
+		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
+			host: {netip.MustParseAddr(resolvedIP)},
+		}}
+		dial := &fakeEchoDialer{}
+		_, proxyPath := startTestEgressProxy(t, res, dial, p)
+		c := newTestProxyClient(t, proxyPath)
+		c.writeString("CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n\r\n")
+		if code := c.readStatus(); code != 200 {
+			t.Fatalf("host override status = %d, want 200", code)
+		}
+		payload := []byte("host-override")
+		c.write(payload)
+		if got := c.readExact(len(payload)); !bytes.Equal(got, payload) {
+			t.Fatalf("echo = %q, want %q", got, payload)
+		}
+		if dials := dial.Dials(); len(dials) != 1 || dials[0] != resolvedIP+":443" {
+			t.Fatalf("dials = %v, want [%s:443]", dials, resolvedIP)
+		}
+	})
+
+	t.Run("allow all network permits hostname", func(t *testing.T) {
+		const host = "example.com"
+		const resolvedIP = "93.184.216.34"
+		p := testPolicyWithNetwork(t,
+			policy.NetworkRule{Action: policy.NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{443}},
+		)
+		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
+			host: {netip.MustParseAddr(resolvedIP)},
+		}}
+		dial := &fakeEchoDialer{}
+		_, proxyPath := startTestEgressProxy(t, res, dial, p)
+		c := newTestProxyClient(t, proxyPath)
+		c.writeString("CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n\r\n")
+		if code := c.readStatus(); code != 200 {
+			t.Fatalf("network allow hostname status = %d, want 200", code)
+		}
+		if dials := dial.Dials(); len(dials) != 1 || dials[0] != resolvedIP+":443" {
+			t.Fatalf("dials = %v, want [%s:443]", dials, resolvedIP)
+		}
+	})
 }

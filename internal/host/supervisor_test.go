@@ -378,6 +378,118 @@ func TestMutationPersistsBeforeApplyAndDuplicateIsNoop(t *testing.T) {
 	if calls1 == 0 {
 		t.Fatal("first network rule add did not apply policy to the running VM")
 	}
+
+	// An opposite action for the same target/ports is a distinct rule and is
+	// persisted and applied immediately.
+	fake.calls = nil
+	denyParams, _ := json.Marshal(protocol.AddNetworkRuleParams{
+		Action: policy.NetworkDeny, Host: "Example.COM.", Ports: []int{443, 80},
+	})
+	resp, _ = sup.dispatch(protocol.Request{Method: string(protocol.MethodAddNetworkRule), Params: denyParams})
+	if !resp.OK {
+		t.Fatalf("deny add failed: %s", resp.Error)
+	}
+	if len(sup.pol.Network) != 2 || sup.pol.Generation != gen1+1 {
+		t.Fatalf("deny add result: gen=%d network=%+v", sup.pol.Generation, sup.pol.Network)
+	}
+	denies := 0
+	for _, r := range sup.pol.Network {
+		if r.Action == policy.NetworkDeny && r.Host == "example.com" {
+			denies++
+		}
+	}
+	if denies != 1 {
+		t.Fatalf("persisted rules lack one deny rule: %+v", sup.pol.Network)
+	}
+	persisted, err := store.LoadPolicy(root, "test")
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	if len(persisted.Network) != 2 {
+		t.Fatalf("persisted network rules = %+v, want 2", persisted.Network)
+	}
+	if len(fake.calls) == 0 {
+		t.Fatal("deny add did not apply policy to the running VM")
+	}
+}
+
+func TestApplyPolicyReplacesAndAppliesLive(t *testing.T) {
+	oldDir := makeDir(t, "old")
+	newDir := makeDir(t, "new")
+	initial := normalized(t, policy.Policy{
+		Shares: []policy.Share{{Name: "old", Source: oldDir, Mode: policy.RW}},
+	})
+	fake := newFakeBackend()
+	fake.running = true
+	fake.shares["old"] = ShareState{Name: "old", Source: oldDir, Mode: policy.RW}
+	sup, root, _ := newFakeSupervisor(t, initial, fake)
+	sup.state = protocol.StateRunning
+	oldGen := sup.pol.Generation
+
+	web := policy.Policy{
+		Shares: []policy.Share{
+			{Name: "new", Source: newDir, Mode: policy.RO},
+		},
+		Network: []policy.NetworkRule{
+			{Action: policy.NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{80, 443}},
+		},
+	}
+	params, _ := json.Marshal(protocol.ApplyPolicyParams{Policy: web})
+	fake.calls = nil
+	resp, _ := sup.dispatch(protocol.Request{Method: string(protocol.MethodApplyPolicy), Params: params})
+	if !resp.OK {
+		t.Fatalf("applyPolicy failed: %s", resp.Error)
+	}
+	if sup.pol.Generation != oldGen+1 {
+		t.Fatalf("generation = %d, want %d", sup.pol.Generation, oldGen+1)
+	}
+	if len(sup.pol.Shares) != 1 || sup.pol.Shares[0].Name != "new" || len(sup.pol.Network) != 1 {
+		t.Fatalf("applied policy = %+v", sup.pol)
+	}
+	if _, ok := fake.shares["old"]; ok {
+		t.Fatal("old share was not revoked on running VM")
+	}
+	if _, ok := fake.shares["new"]; !ok {
+		t.Fatal("new share was not mounted on running VM")
+	}
+	if fake.netGen != sup.pol.Generation || len(fake.netPol.Network) != 1 {
+		t.Fatalf("network policy update gen=%d policy=%+v", fake.netGen, fake.netPol.Network)
+	}
+	persisted, err := store.LoadPolicy(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Shares) != 1 || persisted.Shares[0].Name != "new" || persisted.Generation != sup.pol.Generation {
+		t.Fatalf("persisted policy = %+v", persisted)
+	}
+
+	// Applying the same preset again is a no-op with no generation bump.
+	fake.calls = nil
+	genBefore := sup.pol.Generation
+	resp, _ = sup.dispatch(protocol.Request{Method: string(protocol.MethodApplyPolicy), Params: params})
+	if !resp.OK {
+		t.Fatalf("no-op applyPolicy failed: %s", resp.Error)
+	}
+	if sup.pol.Generation != genBefore || len(fake.calls) != 0 {
+		t.Fatalf("no-op apply changed gen %d -> %d calls=%v", genBefore, sup.pol.Generation, fake.calls)
+	}
+
+	// A preset with a disappeared host share must fail before persistence.
+	fake.calls = nil
+	missing := policy.Policy{
+		Shares: []policy.Share{{Name: "gone", Source: filepath.Join(t.TempDir(), "missing"), Mode: policy.RO}},
+	}
+	badParams, _ := json.Marshal(protocol.ApplyPolicyParams{Policy: missing})
+	resp, _ = sup.dispatch(protocol.Request{Method: string(protocol.MethodApplyPolicy), Params: badParams})
+	if resp.OK || !strings.Contains(resp.Error, "gone") {
+		t.Fatalf("missing share apply response ok=%v err=%q", resp.OK, resp.Error)
+	}
+	if sup.pol.Generation != genBefore || len(fake.calls) != 0 {
+		t.Fatalf("failed apply mutated policy: gen=%d calls=%v", sup.pol.Generation, fake.calls)
+	}
+	if _, ok := fake.shares["new"]; !ok {
+		t.Fatal("failed apply revoked existing live share")
+	}
 }
 
 func TestStartStopUnexpectedExitAndDestroy(t *testing.T) {
@@ -537,4 +649,78 @@ func TestAmbiguousUSBRuleAttachesNeither(t *testing.T) {
 			t.Fatalf("device row should report error: %#v", row)
 		}
 	}
+}
+
+func TestCWDShareResolvesToSupervisorWorkingDirectory(t *testing.T) {
+	cwdDir := makeDir(t, "start-cwd")
+	initial := normalized(t, policy.Policy{
+		Shares: []policy.Share{{Name: "project", Source: policy.CWDSource, Mode: policy.RO}},
+	})
+	fake := newFakeBackend()
+	root := t.TempDir()
+	rt := t.TempDir()
+	writeTestInstance(t, root, rt, "test", initial)
+	sup, err := NewSupervisor(NewSupervisorParams{
+		DataRoot: root, RuntimeRoot: rt, Name: "test", CWD: cwdDir, Engine: fake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup.ctx = context.Background()
+	resp, _ := sup.dispatch(protocol.Request{Method: string(protocol.MethodStart)})
+	if !resp.OK {
+		t.Fatalf("start failed: %s", resp.Error)
+	}
+	active := fake.ActiveShares()
+	if len(active) != 1 || active[0].Name != "project" || active[0].Source != filepath.Clean(cwdDir) {
+		t.Fatalf("active shares = %+v, want project resolved to %s", active, cwdDir)
+	}
+	if resp.Snapshot == nil || len(resp.Snapshot.Policy.Shares) != 1 || resp.Snapshot.Policy.Shares[0].Source != policy.CWDSource {
+		t.Fatalf("snapshot policy should preserve cwd token: %+v", resp.Snapshot)
+	}
+	item := itemForTest(t, resp.Snapshot.Items, "filesystem", "project")
+	if item.State != "mounted" || !strings.Contains(item.Desired, policy.CWDSource) {
+		t.Fatalf("snapshot filesystem item = %+v", item)
+	}
+	persisted, err := store.LoadPolicy(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Shares[0].Source != policy.CWDSource {
+		t.Fatalf("persisted cwd share changed to %q", persisted.Shares[0].Source)
+	}
+
+	// Adding a cwd share through the protocol works and resolves at mount time.
+	fake.calls = nil
+	removeParams, _ := json.Marshal(protocol.RemoveShareParams{Name: "project"})
+	resp, _ = sup.dispatch(protocol.Request{Method: string(protocol.MethodRemoveShare), Params: removeParams})
+	if !resp.OK {
+		t.Fatalf("remove cwd share failed: %s", resp.Error)
+	}
+	params, _ := json.Marshal(protocol.AddShareParams{Name: "second", Source: "CWD", Mode: policy.RW})
+	resp, _ = sup.dispatch(protocol.Request{Method: string(protocol.MethodAddShare), Params: params})
+	if !resp.OK {
+		t.Fatalf("add cwd share failed: %s", resp.Error)
+	}
+	active = fake.ActiveShares()
+	found := false
+	for _, a := range active {
+		if a.Name == "second" && a.Source == filepath.Clean(cwdDir) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("added cwd share not resolved/mounted: %+v", active)
+	}
+}
+
+func itemForTest(t *testing.T, items []protocol.ItemStatus, kind, name string) protocol.ItemStatus {
+	t.Helper()
+	for _, item := range items {
+		if item.Kind == kind && (item.Name == name || item.ID == name) {
+			return item
+		}
+	}
+	t.Fatalf("item %s/%s not found in %+v", kind, name, items)
+	return protocol.ItemStatus{}
 }

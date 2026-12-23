@@ -103,20 +103,11 @@ func (e *Egress) SetPolicy(p policy.Policy, gen uint64) {
 }
 
 func flowAllowed(p policy.Policy, f *flow) bool {
-	if f.host != "" && policy.HostAllowed(p, f.host, f.port) {
-		return true
+	addr := f.remoteIP
+	if !addr.IsValid() {
+		addr = f.cidrIP
 	}
-	if f.cidrIP.IsValid() {
-		if _, ok := policy.CIDRAllowed(p, f.cidrIP, f.port); ok {
-			return true
-		}
-	}
-	if f.remoteIP.IsValid() {
-		if _, ok := policy.CIDRAllowed(p, f.remoteIP, f.port); ok {
-			return true
-		}
-	}
-	return false
+	return policy.DestinationAllowed(p, f.host, addr, f.port)
 }
 
 func (e *Egress) ActiveFlows() int {
@@ -136,7 +127,7 @@ func (e *Egress) RuleFlowCount(ruleID string) int {
 			break
 		}
 	}
-	if rule == nil {
+	if rule == nil || rule.Action == policy.NetworkDeny {
 		return 0
 	}
 	n := 0
@@ -152,10 +143,10 @@ func ruleAllowsFlow(r policy.NetworkRule, f *flow) bool {
 	if f.host != "" && policy.RuleMatchesHostPort(r, f.host, f.port) {
 		return true
 	}
-	if f.cidrIP.IsValid() && policy.RuleMatchesCIDRPort(r, f.cidrIP, f.port) {
+	if f.cidrIP.IsValid() && policy.RuleMatchesAddressPort(r, f.cidrIP, f.port) {
 		return true
 	}
-	if f.remoteIP.IsValid() && policy.RuleMatchesCIDRPort(r, f.remoteIP, f.port) {
+	if f.remoteIP.IsValid() && policy.RuleMatchesAddressPort(r, f.remoteIP, f.port) {
 		return true
 	}
 	return false
@@ -423,7 +414,7 @@ func (e *Egress) handleAbsoluteHTTP(ctx context.Context, conn net.Conn, br *bufi
 	port := 80
 	if ps := u.Port(); ps != "" {
 		n, err := strconv.Atoi(ps)
-		if err != nil || n < 1 || n > 65535 {
+		if err != nil || n < 0 || n > 65535 {
 			writeHTTPError(conn, 400, "invalid port")
 			return
 		}
@@ -431,7 +422,7 @@ func (e *Egress) handleAbsoluteHTTP(ctx context.Context, conn net.Conn, br *bufi
 	}
 	if h, ok := headers.Get("host"); ok {
 		hh, hp, ok := parseAuthorityLoose(h)
-		if !ok || !strings.EqualFold(hh, host) || (hp != 0 && hp != port) {
+		if !ok || !strings.EqualFold(hh, host) || (hp >= 0 && hp != port) {
 			writeHTTPError(conn, 400, "Host header is inconsistent with request URI")
 			return
 		}
@@ -443,7 +434,7 @@ func (e *Egress) handleAbsoluteHTTP(ctx context.Context, conn net.Conn, br *bufi
 			return
 		}
 		p := e.currentPolicy()
-		if _, ok := policy.CIDRAllowed(p, ip, port); !ok {
+		if !policy.DestinationAllowed(p, "", ip, port) {
 			writeHTTPError(conn, 403, "destination is not allowed")
 			return
 		}
@@ -471,7 +462,7 @@ func (e *Egress) handleAbsoluteHTTP(ctx context.Context, conn net.Conn, br *bufi
 		return
 	}
 	p := e.currentPolicy()
-	if !policy.HostAllowed(p, normHost, port) {
+	if !policy.HostnameLookupAllowed(p, normHost, port) {
 		writeHTTPError(conn, 403, "destination is not allowed")
 		return
 	}
@@ -498,7 +489,7 @@ func (e *Egress) handleConnect(ctx context.Context, conn net.Conn, br *bufio.Rea
 			return
 		}
 		p := e.currentPolicy()
-		if _, ok := policy.CIDRAllowed(p, ip, port); ok {
+		if policy.DestinationAllowed(p, "", ip, port) {
 			f, ok := e.registerFlow(conn, "", ip, ip, port)
 			if !ok {
 				writeHTTPError(conn, 403, "destination is not allowed")
@@ -529,7 +520,7 @@ func (e *Egress) handleConnect(ctx context.Context, conn net.Conn, br *bufio.Rea
 		return
 	}
 	p := e.currentPolicy()
-	if !policy.HostAllowed(p, normHost, port) {
+	if !policy.HostnameLookupAllowed(p, normHost, port) {
 		writeHTTPError(conn, 403, "destination is not allowed")
 		return
 	}
@@ -565,7 +556,7 @@ func (e *Egress) handleConnectIPInspect(ctx context.Context, conn net.Conn, br *
 		return
 	}
 	p := e.currentPolicy()
-	if !policy.HostAllowed(p, normHost, port) {
+	if !policy.HostnameLookupAllowed(p, normHost, port) {
 		return
 	}
 	up, f, _, err := e.resolveAndDial(ctx, conn, normHost, netip.Addr{}, port)
@@ -581,7 +572,7 @@ func (e *Egress) handleConnectIPInspect(ctx context.Context, conn net.Conn, br *
 // policy, registers the flow, then dials only numeric addresses.
 func (e *Egress) resolveAndDial(ctx context.Context, conn net.Conn, host string, cidrIP netip.Addr, port int) (net.Conn, *flow, int, error) {
 	p := e.currentPolicy()
-	if host != "" && !policy.HostAllowed(p, host, port) {
+	if host != "" && !policy.HostnameLookupAllowed(p, host, port) {
 		return nil, nil, 403, errors.New("destination is not allowed")
 	}
 	var addrs []netip.Addr
@@ -596,6 +587,10 @@ func (e *Egress) resolveAndDial(ctx context.Context, conn net.Conn, host string,
 	} else {
 		addrs = []netip.Addr{cidrIP}
 	}
+	p = e.currentPolicy()
+	if host != "" && !policy.HostnameLookupAllowed(p, host, port) {
+		return nil, nil, 403, errors.New("destination is not allowed")
+	}
 	candidates := make([]netip.Addr, 0, len(addrs))
 	seen := map[netip.Addr]bool{}
 	for _, a := range addrs {
@@ -604,11 +599,8 @@ func (e *Egress) resolveAndDial(ctx context.Context, conn net.Conn, host string,
 			continue
 		}
 		seen[a] = true
-		if !isGlobalIPv4(a) {
-			p := e.currentPolicy()
-			if _, ok := policy.CIDRAllowed(p, a, port); !ok {
-				continue
-			}
+		if !policy.DestinationAllowed(p, host, a, port) {
+			continue
 		}
 		candidates = append(candidates, a)
 	}
@@ -634,25 +626,6 @@ func (e *Egress) resolveAndDial(ctx context.Context, conn net.Conn, host string,
 	}
 	_ = lastErr
 	return nil, nil, 502, errors.New("upstream dial failed")
-}
-
-// isGlobalIPv4 applies the default hostname-rule destination filter.
-func isGlobalIPv4(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	// Additional non-public IPv4 ranges: CGNAT, documentation/benchmark, broadcast.
-	for _, pfx := range []string{
-		"100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
-		"198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
-	} {
-		p := netip.MustParsePrefix(pfx)
-		if p.Contains(ip) {
-			return false
-		}
-	}
-	return true
 }
 
 func readHeaderCapped(br *bufio.Reader, max int) ([]byte, error) {
@@ -733,7 +706,7 @@ func parseAuthorityStrict(a string) (string, int, bool) {
 	}
 	host := a[:i]
 	port, err := strconv.Atoi(a[i+1:])
-	if err != nil || port < 1 || port > 65535 {
+	if err != nil || port < 0 || port > 65535 {
 		return "", 0, false
 	}
 	if strings.Contains(host, ":") {
@@ -752,10 +725,10 @@ func parseAuthorityLoose(a string) (string, int, bool) {
 	}
 	i := strings.LastIndexByte(a, ':')
 	if i < 0 {
-		return a, 0, true
+		return a, -1, true
 	}
 	port, err := strconv.Atoi(a[i+1:])
-	if err != nil || port < 1 || port > 65535 {
+	if err != nil || port < 0 || port > 65535 {
 		return "", 0, false
 	}
 	return a[:i], port, true
@@ -821,7 +794,7 @@ func sniffInitialHost(br *bufio.Reader, port int) ([]byte, string, error) {
 		return nil, "", errors.New("missing Host")
 	}
 	h, hp, ok := parseAuthorityLoose(hostHdr)
-	if !ok || (hp != 0 && hp != port) {
+	if !ok || (hp >= 0 && hp != port) {
 		return nil, "", errors.New("invalid Host header")
 	}
 	if _, err := netip.ParseAddr(h); err == nil {

@@ -98,6 +98,9 @@ func InstanceDir(root, name string) string { return filepath.Join(root, name) }
 func PolicyPath(root, name string) string {
 	return filepath.Join(InstanceDir(root, name), "policy.json")
 }
+func PresetsPath(root string) string {
+	return filepath.Join(root, "presets.json")
+}
 func InstancePath(root, name string) string {
 	return filepath.Join(InstanceDir(root, name), "instance.json")
 }

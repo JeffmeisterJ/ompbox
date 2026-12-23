@@ -245,59 +245,74 @@ func TestAnswerDNSARecordAndFlags(t *testing.T) {
 	}
 }
 
-func TestAnswerDNSPrivateFilteredAndCIDR(t *testing.T) {
+func TestAnswerDNSPrivateAllowedByHostOverNetworkDeny(t *testing.T) {
 	const host = "example.com"
+	p := testPolicyWithNetwork(t,
+		policy.NetworkRule{Host: host, Ports: []int{443}},
+		policy.NetworkRule{Action: policy.NetworkDeny, CIDR: "10.0.0.0/8", Ports: []int{443}},
+	)
+	res := &fakeNetResolver{addrs: map[string][]netip.Addr{
+		host: {
+			netip.MustParseAddr("10.0.0.5"),
+			netip.MustParseAddr("192.168.1.20"),
+			netip.MustParseAddr("127.0.0.1"),
+		},
+	}}
+	e := NewEgress(res, &fakeEchoDialer{})
+	e.SetPolicy(p, 1)
+	resp := e.answerDNS(testBuildDNSQuery(0x1101, 0x0100, host, 1, 1))
+	if resp == nil {
+		t.Fatal("answerDNS returned nil")
+	}
+	r := parseTestDNSResponse(t, resp)
+	if r.rcode() != 0 || r.qd != 1 || r.an != 3 || len(r.answers) != 3 {
+		t.Fatalf("host allow did not retain private A answers over network deny: rcode=%d an=%d answers=%v", r.rcode(), r.an, r.answers)
+	}
+	for i, want := range []netip.Addr{
+		netip.MustParseAddr("10.0.0.5"),
+		netip.MustParseAddr("192.168.1.20"),
+		netip.MustParseAddr("127.0.0.1"),
+	} {
+		if got := r.answers[i].ip; got != want {
+			t.Fatalf("answer[%d] = %s, want %s", i, got, want)
+		}
+	}
+	if calls := res.Calls(); len(calls) != 1 {
+		t.Fatalf("resolver calls = %d, want 1", len(calls))
+	}
+}
 
-	t.Run("private addresses filtered without CIDR", func(t *testing.T) {
-		p := testPolicyWithNetwork(t, policy.NetworkRule{Host: host, Ports: []int{443}})
-		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
-			host: {
-				netip.MustParseAddr("10.0.0.5"),
-				netip.MustParseAddr("192.168.1.20"),
-				netip.MustParseAddr("127.0.0.1"),
-			},
-		}}
-		e := NewEgress(res, &fakeEchoDialer{})
+func TestAnswerDNSPrecendenceAndNetworkAllow(t *testing.T) {
+	const host = "example.com"
+	t.Run("host deny wins over network allow", func(t *testing.T) {
+		p := testPolicyWithNetwork(t,
+			policy.NetworkRule{Action: policy.NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{443}},
+			policy.NetworkRule{Action: policy.NetworkDeny, Host: host, Ports: []int{443}},
+		)
+		e := NewEgress(&fakeNetResolver{}, &fakeEchoDialer{})
 		e.SetPolicy(p, 1)
-		resp := e.answerDNS(testBuildDNSQuery(0x1101, 0x0100, host, 1, 1))
-		if resp == nil {
-			t.Fatal("answerDNS returned nil")
-		}
+		resp := e.answerDNS(testBuildDNSQuery(0x1201, 0x0100, host, 1, 1))
 		r := parseTestDNSResponse(t, resp)
-		if r.rcode() != 0 || r.qd != 1 || r.an != 0 || len(r.answers) != 0 {
-			t.Fatalf("private A answer was not filtered: rcode=%d an=%d answers=%v", r.rcode(), r.an, r.answers)
-		}
-		if calls := res.Calls(); len(calls) != 1 {
-			t.Fatalf("resolver calls = %d, want 1", len(calls))
+		if r.rcode() != 5 {
+			t.Fatalf("host deny rcode = %d, want REFUSED when no host allow exists", r.rcode())
 		}
 	})
-
-	t.Run("CIDR coverage retains private address", func(t *testing.T) {
+	t.Run("network allow permits DNS and returns covered addresses", func(t *testing.T) {
 		p := testPolicyWithNetwork(t,
-			policy.NetworkRule{Host: host, Ports: []int{443}},
-			policy.NetworkRule{CIDR: "10.0.0.0/8", Ports: []int{65000}},
+			policy.NetworkRule{Action: policy.NetworkAllow, CIDR: "10.0.0.0/8", Ports: []int{443}},
 		)
 		res := &fakeNetResolver{addrs: map[string][]netip.Addr{
 			host: {
 				netip.MustParseAddr("10.0.0.5"),
-				netip.MustParseAddr("192.168.1.20"),
+				netip.MustParseAddr("93.184.216.34"),
 			},
 		}}
 		e := NewEgress(res, &fakeEchoDialer{})
 		e.SetPolicy(p, 1)
-		resp := e.answerDNS(testBuildDNSQuery(0x1102, 0x0100, host, 1, 1))
-		if resp == nil {
-			t.Fatal("answerDNS returned nil")
-		}
+		resp := e.answerDNS(testBuildDNSQuery(0x1202, 0x0100, host, 1, 1))
 		r := parseTestDNSResponse(t, resp)
-		if r.rcode() != 0 || r.qd != 1 || r.an != 1 || len(r.answers) != 1 {
-			t.Fatalf("CIDR-covered A answer = rcode:%d an:%d answers:%v", r.rcode(), r.an, r.answers)
-		}
-		if got := r.answers[0].ip; got != netip.MustParseAddr("10.0.0.5") {
-			t.Fatalf("answer address = %s, want 10.0.0.5", got)
-		}
-		if calls := res.Calls(); len(calls) != 1 {
-			t.Fatalf("resolver calls = %d, want 1", len(calls))
+		if r.rcode() != 0 || len(r.answers) != 1 || r.answers[0].ip != netip.MustParseAddr("10.0.0.5") {
+			t.Fatalf("network allow DNS answer = rcode=%d answers=%v, want only 10.0.0.5", r.rcode(), r.answers)
 		}
 	})
 }
@@ -473,11 +488,11 @@ func TestHostnameCoveredAnyPort(t *testing.T) {
 		{host: "", want: false},
 	}
 	for _, tc := range cases {
-		if got := hostnameCoveredAnyPort(p, tc.host); got != tc.want {
-			t.Errorf("hostnameCoveredAnyPort(%q) = %v, want %v", tc.host, got, tc.want)
+		if got := policy.HostnameLookupAllowed(p, tc.host, policy.UnknownPort); got != tc.want {
+			t.Errorf("HostnameLookupAllowed(%q, any port) = %v, want %v", tc.host, got, tc.want)
 		}
 	}
-	if hostnameCoveredAnyPort(policy.Empty(), "example.com") {
-		t.Error("hostnameCoveredAnyPort(empty policy) = true, want false")
+	if policy.HostnameLookupAllowed(policy.Empty(), "example.com", policy.UnknownPort) {
+		t.Error("HostnameLookupAllowed(empty policy) = true, want false")
 	}
 }

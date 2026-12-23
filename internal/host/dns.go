@@ -142,7 +142,7 @@ func (e *Egress) answerDNS(msg []byte) []byte {
 		return dnsErrorResponse(id, flags, question, 5)
 	}
 	p := e.currentPolicy()
-	if !hostnameCoveredAnyPort(p, norm) {
+	if !policy.HostnameLookupAllowed(p, norm, policy.UnknownPort) {
 		return dnsErrorResponse(id, flags, question, 5)
 	}
 	switch qtype {
@@ -156,9 +156,10 @@ func (e *Egress) answerDNS(msg []byte) []byte {
 			return dnsErrorResponse(id, flags, question, 2) // SERVFAIL
 		}
 		p = e.currentPolicy()
-		if !hostnameCoveredAnyPort(p, norm) {
+		if !policy.HostnameLookupAllowed(p, norm, policy.UnknownPort) {
 			return dnsErrorResponse(id, flags, question, 5)
 		}
+		hostAllowed := policy.HostnameAllowRuleAnyPort(p, norm)
 		answers := make([][4]byte, 0, len(addrs))
 		seen := map[netip.Addr]bool{}
 		for _, a := range addrs {
@@ -167,7 +168,7 @@ func (e *Egress) answerDNS(msg []byte) []byte {
 				continue
 			}
 			seen[a] = true
-			if !isGlobalIPv4(a) && !policy.CIDRCoversAddressAnyPort(p, a) {
+			if !hostAllowed && !policy.NetworkAllowCoversAddressAnyPort(p, a) {
 				continue
 			}
 			answers = append(answers, a.As4())
@@ -179,15 +180,6 @@ func (e *Egress) answerDNS(msg []byte) []byte {
 	default:
 		return dnsErrorResponse(id, flags, question, 5) // REFUSED unsupported type
 	}
-}
-
-func hostnameCoveredAnyPort(p policy.Policy, host string) bool {
-	for _, r := range p.Network {
-		if r.Host != "" && policy.HostnameMatches(r.Host, host) {
-			return true
-		}
-	}
-	return false
 }
 
 func dnsErrorResponse(id, origFlags uint16, question []byte, rcode byte) []byte {

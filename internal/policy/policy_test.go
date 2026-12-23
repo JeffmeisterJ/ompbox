@@ -237,22 +237,85 @@ func TestNormalizeCIDR(t *testing.T) {
 	}
 }
 
-func TestParsePorts(t *testing.T) {
-	got, err := ParsePorts("443,80 443\t22\n8080")
+func TestParsePortRanges(t *testing.T) {
+	ports, ranges, err := ParsePortRanges("443,80 443\t22\n8080")
 	if err != nil {
-		t.Fatalf("ParsePorts: %v", err)
+		t.Fatalf("ParsePortRanges: %v", err)
 	}
 	want := []int{22, 80, 443, 8080}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("ParsePorts = %v, want %v", got, want)
+	if fmt.Sprint(ports) != fmt.Sprint(want) || len(ranges) != 0 {
+		t.Fatalf("ParsePortRanges = ports %v ranges %v, want %v and no ranges", ports, ranges, want)
 	}
-	if got, err := ParsePorts("80"); err != nil || len(got) != 1 || got[0] != 80 {
-		t.Fatalf("ParsePorts(80) = %v, %v", got, err)
+	if ports, ranges, err := ParsePortRanges("80"); err != nil || len(ports) != 1 || ports[0] != 80 || len(ranges) != 0 {
+		t.Fatalf("ParsePortRanges(80) = %v %v, %v", ports, ranges, err)
 	}
-	for _, in := range []string{"", " , \t ", "0", "65536", "80,abc", "-1", "80,,443a"} {
-		if got, err := ParsePorts(in); err == nil {
-			t.Fatalf("ParsePorts(%q) accepted as %v", in, got)
+	if ports, ranges, err := ParsePortRanges("80-80"); err != nil || len(ports) != 1 || ports[0] != 80 || len(ranges) != 0 {
+		t.Fatalf("ParsePortRanges(80-80) = %v %v, %v", ports, ranges, err)
+	}
+	if ports, ranges, err := ParsePortRanges("0,80-82,8000-9000,8001-8005"); err != nil {
+		t.Fatalf("ParsePortRanges ranges: %v", err)
+	} else if fmt.Sprint(ports) != "[0]" || fmt.Sprint(ranges) != "[{80 82} {8000 9000}]" {
+		t.Fatalf("ParsePortRanges ranges = ports %v ranges %v", ports, ranges)
+	}
+	// Empty input means the full 0-65535 range.
+	if ports, ranges, err := ParsePortRanges(""); err != nil || len(ports) != 0 || len(ranges) != 1 || ranges[0] != (PortRange{From: 0, To: 65535}) {
+		t.Fatalf("ParsePortRanges blank = %v %v, %v", ports, ranges, err)
+	}
+	if ports, ranges, err := ParsePortRanges(" , \t "); err != nil || len(ports) != 0 || len(ranges) != 1 || ranges[0] != (PortRange{From: 0, To: 65535}) {
+		t.Fatalf("ParsePortRanges whitespace = %v %v, %v", ports, ranges, err)
+	}
+	for _, in := range []string{"65536", "80,abc", "-1", "80-", "-80", "90-80", "80,,443a", "0-65536", "80-90-100"} {
+		if ports, ranges, err := ParsePortRanges(in); err == nil {
+			t.Fatalf("ParsePortRanges(%q) accepted as ports %v ranges %v", in, ports, ranges)
 		}
+	}
+}
+
+func TestNetworkPortRangeNormalizationAndMatching(t *testing.T) {
+	full, err := NormalizeNetworkRule(NetworkRule{Host: "example.com"})
+	if err != nil {
+		t.Fatalf("blank ports should default to full range: %v", err)
+	}
+	if full.PortsString() != "0-65535" || !full.ContainsPort(0) || !full.ContainsPort(1) || !full.ContainsPort(65535) {
+		t.Fatalf("full-range rule = ports %v ranges %v string %q", full.Ports, full.PortRanges, full.PortsString())
+	}
+	if full.ContainsPort(-1) || full.ContainsPort(65536) {
+		t.Fatal("full range matched an out-of-range port")
+	}
+
+	ranged, err := NormalizeNetworkRule(NetworkRule{
+		CIDR: "10.0.0.0/8", PortRanges: []PortRange{{From: 9000, To: 8000}},
+	})
+	if err == nil {
+		t.Fatalf("reversed range accepted: %+v", ranged)
+	}
+	ranged, err = NormalizeNetworkRule(NetworkRule{
+		CIDR: "10.0.0.0/8", PortRanges: []PortRange{{From: 8000, To: 9000}, {From: 8500, To: 9500}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ranged.PortsString() != "8000-9500" || len(ranged.PortRanges) != 1 || ranged.PortRanges[0] != (PortRange{From: 8000, To: 9500}) {
+		t.Fatalf("merged ranges = %+v string %q", ranged.PortRanges, ranged.PortsString())
+	}
+	if !RuleMatchesCIDRPort(ranged, netip.MustParseAddr("10.1.2.3"), 8000) ||
+		!RuleMatchesCIDRPort(ranged, netip.MustParseAddr("10.1.2.3"), 9000) ||
+		RuleMatchesCIDRPort(ranged, netip.MustParseAddr("10.1.2.3"), 7999) ||
+		RuleMatchesCIDRPort(ranged, netip.MustParseAddr("10.1.2.3"), 9501) {
+		t.Fatal("range boundary matching failed")
+	}
+
+	// Adjacent/overlapping forms canonicalize to the same rule ID.
+	a, err := NormalizeNetworkRule(NetworkRule{Host: "example.com", PortRanges: []PortRange{{From: 80, To: 90}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NormalizeNetworkRule(NetworkRule{Host: "example.com", Ports: []int{80, 81}, PortRanges: []PortRange{{From: 82, To: 90}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != b.ID || a.PortsString() != "80-90" {
+		t.Fatalf("canonical range mismatch: %s/%s vs %s/%s", a.ID, a.PortsString(), b.ID, b.PortsString())
 	}
 }
 
@@ -382,8 +445,8 @@ func TestAddNetworkRuleDuplicateAndGeneration(t *testing.T) {
 	bad := []NetworkRule{
 		{Host: "example.com", CIDR: "10.0.0.0/8", Ports: []int{80}},
 		{Ports: []int{80}},
-		{Host: "example.com"},
-		{Host: "example.com", Ports: []int{0}},
+		{Host: "example.com", PortRanges: []PortRange{{From: 90, To: 80}}},
+		{Host: "example.com", PortRanges: []PortRange{{From: -1, To: 80}}},
 		{Host: "bad_host", Ports: []int{80}},
 	}
 	for _, r := range bad {
@@ -605,5 +668,213 @@ func TestValidateAll(t *testing.T) {
 	}
 	if err := ValidateAll(tooManyUSB); err == nil {
 		t.Fatal("ValidateAll accepted too many USB rules")
+	}
+}
+
+func normalizedNetworkPolicy(t *testing.T, rules ...NetworkRule) Policy {
+	t.Helper()
+	p, err := Normalize(Policy{Version: PolicyVersion, Network: rules})
+	if err != nil {
+		t.Fatalf("Normalize network policy: %v", err)
+	}
+	return p
+}
+
+func TestNetworkActionsAndHostCanonicalization(t *testing.T) {
+	r, err := NormalizeNetworkRule(NetworkRule{Host: "Example.COM.", Ports: []int{443}})
+	if err != nil {
+		t.Fatalf("NormalizeNetworkRule default action: %v", err)
+	}
+	if r.Action != NetworkAllow {
+		t.Fatalf("default action = %q, want allow", r.Action)
+	}
+	deny, err := NormalizeNetworkRule(NetworkRule{Action: NetworkDeny, Host: " 172.17.44.107 ", Ports: []int{443}})
+	if err != nil {
+		t.Fatalf("NormalizeNetworkRule exact IPv4 host: %v", err)
+	}
+	if deny.Host != "172.17.44.107" || deny.CIDR != "" || deny.Action != NetworkDeny {
+		t.Fatalf("exact IPv4 host rule = %+v", deny)
+	}
+	slash32, err := NormalizeNetworkRule(NetworkRule{Action: NetworkDeny, CIDR: "172.17.44.107/32", Ports: []int{443}})
+	if err != nil {
+		t.Fatalf("NormalizeNetworkRule /32: %v", err)
+	}
+	if slash32.Host != "172.17.44.107" || slash32.CIDR != "" {
+		t.Fatalf("/32 rule was not canonicalized as a host rule: %+v", slash32)
+	}
+	if _, err := NormalizeNetworkRule(NetworkRule{Action: "reject", Host: "example.com", Ports: []int{443}}); err == nil {
+		t.Fatal("NormalizeNetworkRule accepted invalid action")
+	}
+	if _, err := NormalizeNetworkRule(NetworkRule{Host: "2001:db8::1", Ports: []int{443}}); err == nil {
+		t.Fatal("NormalizeNetworkRule accepted IPv6 host address")
+	}
+}
+
+func TestNetworkPrecedence(t *testing.T) {
+	allowAll := NetworkRule{Action: NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{443}}
+	denySubnet := NetworkRule{Action: NetworkDeny, CIDR: "172.16.0.0/16", Ports: []int{443}}
+
+	t.Run("network deny beats network allow", func(t *testing.T) {
+		p := normalizedNetworkPolicy(t, allowAll, denySubnet)
+		if _, ok := DestinationDecision(p, "", netip.MustParseAddr("8.8.8.8"), 443); !ok {
+			t.Fatal("allow 0.0.0.0/0 did not allow 8.8.8.8")
+		}
+		if _, ok := DestinationDecision(p, "", netip.MustParseAddr("172.16.44.107"), 443); ok {
+			t.Fatal("deny 172.16.0.0/16 did not beat allow 0.0.0.0/0")
+		}
+		if _, ok := DestinationDecision(p, "", netip.MustParseAddr("8.8.8.8"), 80); ok {
+			t.Fatal("port mismatch was allowed")
+		}
+	})
+
+	t.Run("exact host allow beats network deny", func(t *testing.T) {
+		p := normalizedNetworkPolicy(t, denySubnet,
+			NetworkRule{Action: NetworkAllow, Host: "172.16.44.107", Ports: []int{443}})
+		if _, ok := DestinationDecision(p, "", netip.MustParseAddr("172.16.44.107"), 443); !ok {
+			t.Fatal("allowed host 172.16.44.107 was blocked by subnet deny")
+		}
+		if _, ok := DestinationDecision(p, "", netip.MustParseAddr("172.16.44.108"), 443); ok {
+			t.Fatal("other host in denied subnet was allowed")
+		}
+		// A /32 allow is canonicalized as a host rule and behaves the same.
+		p32 := normalizedNetworkPolicy(t, denySubnet,
+			NetworkRule{Action: NetworkAllow, CIDR: "172.16.44.107/32", Ports: []int{443}})
+		if _, ok := DestinationDecision(p32, "", netip.MustParseAddr("172.16.44.107"), 443); !ok {
+			t.Fatal("/32 host allow did not override subnet deny")
+		}
+		if _, ok := DestinationDecision(p32, "", netip.MustParseAddr("172.16.44.108"), 443); ok {
+			t.Fatal("other host in denied subnet was allowed via /32 rule")
+		}
+	})
+
+	t.Run("hostname allow beats network deny and host deny beats allow", func(t *testing.T) {
+		p := normalizedNetworkPolicy(t, denySubnet,
+			NetworkRule{Action: NetworkAllow, Host: "allowed.example.com", Ports: []int{443}})
+		if _, ok := DestinationDecision(p, "allowed.example.com", netip.MustParseAddr("172.16.1.1"), 443); !ok {
+			t.Fatal("allowed hostname inside denied network was blocked")
+		}
+		if _, ok := DestinationDecision(p, "other.example.com", netip.MustParseAddr("172.16.1.1"), 443); ok {
+			t.Fatal("other hostname inside denied network was allowed")
+		}
+		pDenyHost := normalizedNetworkPolicy(t, allowAll,
+			NetworkRule{Action: NetworkDeny, Host: "blocked.example.com", Ports: []int{443}})
+		if _, ok := DestinationDecision(pDenyHost, "blocked.example.com", netip.MustParseAddr("8.8.8.8"), 443); ok {
+			t.Fatal("denied hostname was allowed by 0.0.0.0/0")
+		}
+		if _, ok := DestinationDecision(pDenyHost, "ok.example.com", netip.MustParseAddr("8.8.8.8"), 443); !ok {
+			t.Fatal("non-denied hostname was blocked by 0.0.0.0/0")
+		}
+	})
+
+	t.Run("deny beats allow within host layer", func(t *testing.T) {
+		p := normalizedNetworkPolicy(t,
+			NetworkRule{Action: NetworkAllow, Host: "same.example.com", Ports: []int{443}},
+			NetworkRule{Action: NetworkDeny, Host: "same.example.com", Ports: []int{443}},
+		)
+		if _, ok := DestinationDecision(p, "same.example.com", netip.MustParseAddr("93.184.216.34"), 443); ok {
+			t.Fatal("host deny did not beat host allow")
+		}
+		pIP := normalizedNetworkPolicy(t,
+			NetworkRule{Action: NetworkAllow, Host: "172.16.44.107", Ports: []int{443}},
+			NetworkRule{Action: NetworkDeny, Host: "172.16.44.107", Ports: []int{443}},
+		)
+		if _, ok := DestinationDecision(pIP, "", netip.MustParseAddr("172.16.44.107"), 443); ok {
+			t.Fatal("exact-IP host deny did not beat exact-IP host allow")
+		}
+	})
+}
+
+func TestHostnameLookupAllowed(t *testing.T) {
+	allowAllRule := NetworkRule{Action: NetworkAllow, CIDR: "0.0.0.0/0", Ports: []int{443}}
+	allowAll := normalizedNetworkPolicy(t, allowAllRule)
+	if !HostnameLookupAllowed(allowAll, "example.com", 443) {
+		t.Fatal("network allow did not permit hostname resolution for its port")
+	}
+	if HostnameLookupAllowed(allowAll, "example.com", 80) {
+		t.Fatal("network allow permitted hostname resolution for another port")
+	}
+	if !HostnameLookupAllowed(allowAll, "example.com", UnknownPort) {
+		t.Fatal("network allow did not permit DNS lookup")
+	}
+	if HostnameLookupAllowed(allowAll, "example.com", 0) {
+		t.Fatal("port-443 allow permitted port 0 lookup")
+	}
+	full := normalizedNetworkPolicy(t, NetworkRule{Action: NetworkAllow, CIDR: "0.0.0.0/0"})
+	if !HostnameLookupAllowed(full, "example.com", 0) || !HostnameLookupAllowed(full, "example.com", 65535) || !HostnameLookupAllowed(full, "example.com", UnknownPort) {
+		t.Fatal("full-range network allow should permit lookup for port 0, 65535, and any port")
+	}
+	denyHost := normalizedNetworkPolicy(t, allowAllRule,
+		NetworkRule{Action: NetworkDeny, Host: "blocked.example.com", Ports: []int{443}})
+	if HostnameLookupAllowed(denyHost, "blocked.example.com", 443) {
+		t.Fatal("host deny permitted pre-resolution lookup")
+	}
+	if !HostnameLookupAllowed(denyHost, "ok.example.com", 443) {
+		t.Fatal("network allow did not permit other hostname lookup")
+	}
+	denyOnly := normalizedNetworkPolicy(t, NetworkRule{Action: NetworkDeny, CIDR: "172.16.0.0/16", Ports: []int{443}})
+	if HostnameLookupAllowed(denyOnly, "example.com", 443) || HostnameLookupAllowed(denyOnly, "example.com", UnknownPort) {
+		t.Fatal("deny-only policy permitted hostname resolution")
+	}
+	if HostnameAllowed(allowAll, "example.com", 443) {
+		t.Fatal("network allow alone should not match hostname host layer")
+	}
+}
+
+func TestAddAllowAndDenyNetworkRules(t *testing.T) {
+	p := Empty()
+	p, changed, err := AddNetworkRule(&p, NetworkRule{Action: NetworkAllow, Host: "example.com", Ports: []int{443}})
+	if err != nil || !changed {
+		t.Fatalf("add allow: changed=%v err=%v", changed, err)
+	}
+	allowID := p.Network[0].ID
+	p, changed, err = AddNetworkRule(&p, NetworkRule{Action: NetworkDeny, Host: "example.com", Ports: []int{443}})
+	if err != nil || !changed || len(p.Network) != 2 {
+		t.Fatalf("add deny: changed=%v err=%v rules=%+v", changed, err, p.Network)
+	}
+	// Same action+target+ports remains a no-op.
+	if _, changed, err = AddNetworkRule(&p, NetworkRule{Action: NetworkDeny, Host: "EXAMPLE.COM.", Ports: []int{443}}); err != nil || changed {
+		t.Fatalf("duplicate deny: changed=%v err=%v", changed, err)
+	}
+	p, changed, err = RemoveNetworkRule(&p, allowID)
+	if err != nil || !changed || len(p.Network) != 1 || p.Network[0].Action != NetworkDeny {
+		t.Fatalf("remove allow: changed=%v err=%v rules=%+v", changed, err, p.Network)
+	}
+}
+
+func TestCWDShareSource(t *testing.T) {
+	s, err := NormalizeShare(Share{Name: "project", Source: " CWD ", Mode: RO})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Source != CWDSource {
+		t.Fatalf("normalized cwd source = %q, want %q", s.Source, CWDSource)
+	}
+	if !IsCWDSource("cwd") || !IsCWDSource(" CWD ") || IsCWDSource("/tmp") {
+		t.Fatal("IsCWDSource classification wrong")
+	}
+	canon, err := ValidateNewShareSource("cwd")
+	if err != nil || canon != CWDSource {
+		t.Fatalf("ValidateNewShareSource(cwd) = %q, %v", canon, err)
+	}
+	base := Empty()
+	p, err := AddShare(&base, Share{Name: "project", Source: "cwd", Mode: RO})
+	if err != nil {
+		t.Fatalf("AddShare cwd: %v", err)
+	}
+	if len(p.Shares) != 1 || p.Shares[0].Source != CWDSource {
+		t.Fatalf("cwd share policy = %+v", p.Shares)
+	}
+	if _, err := AddShare(&p, Share{Name: "other", Source: "CWD", Mode: RW}); err == nil {
+		t.Fatal("duplicate cwd source accepted")
+	}
+	prepared, err := PreparePolicyForApply(Policy{Shares: []Share{{Name: "project", Source: "cwd", Mode: RO}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Shares[0].Source != CWDSource {
+		t.Fatalf("PreparePolicyForApply changed cwd source to %q", prepared.Shares[0].Source)
+	}
+	if _, err := NormalizeShare(Share{Name: "relative", Source: "relative/path", Mode: RO}); err == nil {
+		t.Fatal("relative non-cwd share source accepted")
 	}
 }
