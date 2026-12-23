@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -19,7 +18,28 @@ func newInput(width, limit int) textinput.Model {
 	ti.Prompt = ""
 	ti.Width = width
 	ti.CharLimit = limit
+	ti.TextStyle = styleInputText
+	ti.PlaceholderStyle = stylePlaceholder
+	ti.CompletionStyle = styleHint
+	ti.Cursor.Style = styleCursor
 	return ti
+}
+
+func renderFormField(focused bool, label, value string) string {
+	marker := " "
+	labelStyle := styleFieldLabel
+	if focused {
+		marker = styleAccent.Render("›")
+		labelStyle = styleFieldFocus
+	}
+	return marker + " " + labelStyle.Render(padRight(label, 12)) + " " + value
+}
+
+func appendHintLines(lines []string, width int, notes ...string) []string {
+	for _, note := range notes {
+		lines = append(lines, wrapStyled(note, width, styleHint)...)
+	}
+	return lines
 }
 
 // ---------------------------------------------------------------------------
@@ -30,6 +50,10 @@ type newInstanceForm struct {
 	focus                     int
 	submitting                bool
 	err                       string
+
+	presets    []policy.Preset
+	presetIdx  int
+	presetsErr string
 }
 
 func newNewInstanceForm(width int) (*newInstanceForm, tea.Cmd) {
@@ -38,16 +62,66 @@ func newNewInstanceForm(width int) (*newInstanceForm, tea.Cmd) {
 		inputWidth = 12
 	}
 	f := &newInstanceForm{
-		name:   newInput(inputWidth, 32),
-		memory: newInput(inputWidth, 8),
-		vcpus:  newInput(inputWidth, 3),
-		disk:   newInput(inputWidth, 5),
+		name:    newInput(inputWidth, 32),
+		memory:  newInput(inputWidth, 8),
+		vcpus:   newInput(inputWidth, 3),
+		disk:    newInput(inputWidth, 5),
+		presets: policy.BuiltinPresets(),
 	}
 	f.name.Placeholder = "sandbox"
 	f.memory.SetValue("4096")
 	f.vcpus.SetValue("2")
 	f.disk.SetValue("20")
+	f.selectDefaultPreset()
 	return f, f.name.Focus()
+}
+
+func (f *newInstanceForm) selectDefaultPreset() {
+	f.presetIdx = 0
+	for i, p := range f.presets {
+		if p.Name == "offline" {
+			f.presetIdx = i
+			return
+		}
+	}
+}
+
+// setPresets installs the available presets (built-ins plus saved custom ones)
+// while preserving the current selection by name.
+func (f *newInstanceForm) setPresets(presets []policy.Preset) {
+	current := ""
+	if p, ok := f.selectedPreset(); ok {
+		current = p.Name
+	}
+	if len(presets) == 0 {
+		presets = policy.BuiltinPresets()
+	}
+	f.presets = presets
+	f.presetIdx = 0
+	if current != "" {
+		for i, p := range presets {
+			if p.Name == current {
+				f.presetIdx = i
+				return
+			}
+		}
+	}
+	f.selectDefaultPreset()
+}
+
+func (f *newInstanceForm) selectedPreset() (policy.Preset, bool) {
+	if len(f.presets) == 0 {
+		return policy.Preset{}, false
+	}
+	f.presetIdx = clampIndex(f.presetIdx, len(f.presets))
+	return f.presets[f.presetIdx], true
+}
+
+func (f *newInstanceForm) cyclePreset(delta int) {
+	if len(f.presets) == 0 {
+		return
+	}
+	f.presetIdx = (f.presetIdx + delta + len(f.presets)) % len(f.presets)
 }
 
 func (f *newInstanceForm) setWidth(width int) {
@@ -78,13 +152,18 @@ func (f *newInstanceForm) moveFocus(delta int) tea.Cmd {
 	if f.submitting {
 		return nil
 	}
-	f.inputAt(f.focus).Blur()
-	f.focus = (f.focus + delta + 4) % 4
-	return f.inputAt(f.focus).Focus()
+	if f.focus < 4 {
+		f.inputAt(f.focus).Blur()
+	}
+	f.focus = (f.focus + delta + 5) % 5
+	if f.focus < 4 {
+		return f.inputAt(f.focus).Focus()
+	}
+	return nil
 }
 
 func (f *newInstanceForm) updateFocused(msg tea.Msg) tea.Cmd {
-	if f.submitting {
+	if f.submitting || f.focus >= 4 {
 		return nil
 	}
 	inp := f.inputAt(f.focus)
@@ -94,32 +173,39 @@ func (f *newInstanceForm) updateFocused(msg tea.Msg) tea.Cmd {
 }
 
 func (f *newInstanceForm) render(width int, dataRoot string) []string {
-	field := func(i int, label string) string {
-		marker := " "
-		if f.focus == i {
-			marker = ">"
-		}
-		return fmt.Sprintf("%s %s %s", marker, padRight(label, 10), f.inputAt(i).View())
-	}
 	lines := []string{styleTitle.Render("New instance"), ""}
+	presetName := "(none)"
+	presetDesc := ""
+	if p, ok := f.selectedPreset(); ok {
+		presetName = p.Name
+		presetDesc = p.Description
+	}
+	policyValue := styleInputText.Render(presetName) + "  " + styleHint.Render("(Left/Right)")
 	lines = append(lines,
-		field(0, "Name"),
-		field(1, "Memory MiB"),
-		field(2, "vCPUs"),
-		field(3, "Disk GiB"),
+		renderFormField(f.focus == 0, "Name", f.name.View()),
+		renderFormField(f.focus == 1, "Memory MiB", f.memory.View()),
+		renderFormField(f.focus == 2, "vCPUs", f.vcpus.View()),
+		renderFormField(f.focus == 3, "Disk GiB", f.disk.View()),
+		renderFormField(f.focus == 4, "Policy", policyValue),
 		"",
+	)
+	if presetDesc != "" {
+		lines = append(lines, wrapStyled("  "+presetDesc, width, styleHint)...)
+	}
+	lines = appendHintLines(lines, width,
 		"Name must match [a-z0-9][a-z0-9_-]{0,31}; default is the next free sandbox name.",
-		"Defaults: 4096 MiB RAM, 2 vCPUs, 20 GiB disk.",
+		"Defaults: 4096 MiB RAM, 2 vCPUs, 20 GiB disk, offline policy.",
 		"Guest image: "+paths.GuestImage(dataRoot),
 	)
+	if f.presetsErr != "" {
+		lines = append(lines, wrapStyled("! presets: "+f.presetsErr, width, styleError)...)
+	}
 	if f.submitting {
-		lines = append(lines, "", "Creating instance ...")
+		lines = append(lines, "", styleStatus.Render("Creating instance ..."))
 	}
 	if f.err != "" {
 		lines = append(lines, "")
-		for _, line := range wrapText("! "+f.err, width) {
-			lines = append(lines, line)
-		}
+		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
 	}
 	return wrapPlainLines(lines, width)
 }
@@ -128,28 +214,35 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 // Add filesystem share form
 
 type shareForm struct {
-	source     textinput.Model
+	browser    *dirBrowser
 	name       textinput.Model
 	mode       policy.Mode
-	focus      int // 0 source, 1 name, 2 mode
+	focus      int // 0 source browser, 1 name, 2 mode
 	nameEdited bool
-	hint       string
 	err        string
+	useCWD     bool
+	cwd        string
 }
 
-func newShareForm(width int) (*shareForm, tea.Cmd) {
+func newShareForm(width int, startDirs ...string) (*shareForm, tea.Cmd) {
 	inputWidth := width - 18
 	if inputWidth < 16 {
 		inputWidth = 16
 	}
-	f := &shareForm{
-		source: newInput(inputWidth, 1024),
-		name:   newInput(inputWidth, 32),
-		mode:   policy.RO,
+	start := ""
+	if len(startDirs) > 0 {
+		start = strings.TrimSpace(startDirs[0])
 	}
-	f.source.Placeholder = "/absolute/host/directory"
+	cwd, _ := os.Getwd()
+	f := &shareForm{
+		browser: newDirBrowser(start),
+		name:    newInput(inputWidth, 32),
+		mode:    policy.RO,
+		cwd:     cwd,
+	}
 	f.name.Placeholder = "generated from folder name"
-	return f, f.source.Focus()
+	f.syncShareName()
+	return f, nil
 }
 
 func (f *shareForm) setWidth(width int) {
@@ -157,26 +250,47 @@ func (f *shareForm) setWidth(width int) {
 	if w < 16 {
 		w = 16
 	}
-	f.source.Width = w
 	f.name.Width = w
 }
 
-func (f *shareForm) inputAt(i int) *textinput.Model {
-	if i == 0 {
-		return &f.source
-	}
-	return &f.name
-}
-
 func (f *shareForm) moveFocus(delta int) tea.Cmd {
-	if f.focus != 2 {
-		f.inputAt(f.focus).Blur()
+	if f.focus == 1 {
+		f.name.Blur()
 	}
 	f.focus = (f.focus + delta + 3) % 3
-	if f.focus != 2 {
-		return f.inputAt(f.focus).Focus()
+	if f.focus == 1 {
+		return f.name.Focus()
 	}
 	return nil
+}
+
+func (f *shareForm) sourcePath() string {
+	if f.useCWD {
+		return policy.CWDSource
+	}
+	if f.browser == nil {
+		return ""
+	}
+	return f.browser.dir
+}
+
+func (f *shareForm) useCWDSource() {
+	f.useCWD = true
+	if f.browser != nil {
+		_ = f.browser.changeDir(f.cwd, "")
+	}
+	f.syncShareName()
+}
+
+func (f *shareForm) useDirectorySource() {
+	f.useCWD = false
+}
+
+// syncShareName keeps an unedited name in step with the browsed directory.
+func (f *shareForm) syncShareName() {
+	if !f.nameEdited && f.browser != nil {
+		f.name.SetValue(shareNameFromSource(f.browser.dir))
+	}
 }
 
 func shareNameFromSource(source string) string {
@@ -211,94 +325,67 @@ func shareNameFromSource(source string) string {
 	return out
 }
 
-func isExistingDir(path string) bool {
-	p := strings.TrimSpace(path)
-	if p == "" || !strings.HasPrefix(p, "/") {
-		return false
+func (f *shareForm) render(width, rows int) []string {
+	if rows <= 0 {
+		rows = 24
 	}
-	fi, err := os.Stat(p)
-	return err == nil && fi.IsDir()
-}
-
-// completeDirectoryPath implements host-directory completion. It returns the
-// completed input (unchanged when there is no unambiguous extension) and a
-// short human-readable hint.
-func completeDirectoryPath(input string) (string, string) {
-	in := strings.TrimSpace(input)
-	if in == "" {
-		return input, "enter an absolute directory path"
-	}
-	if !strings.HasPrefix(in, "/") {
-		return input, "path must be absolute"
-	}
-	dir, base := filepath.Split(in)
-	if dir == "" {
-		dir = "/"
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return input, "cannot list " + dir
-	}
-	var names []string
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), base) {
-			continue
-		}
-		full := filepath.Join(dir, e.Name())
-		fi, err := os.Stat(full)
-		if err == nil && fi.IsDir() {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	if len(names) == 0 {
-		return input, "no matching directories"
-	}
-	if len(names) == 1 {
-		full := filepath.Join(dir, names[0]) + "/"
-		return full, "completed " + names[0]
-	}
-	common := names[0]
-	for _, n := range names[1:] {
-		for !strings.HasPrefix(n, common) && common != "" {
-			common = common[:len(common)-1]
-		}
-	}
-	if len(common) > len(base) {
-		return filepath.Join(dir, common), fmt.Sprintf("%d matches: %s", len(names), strings.Join(names, ", "))
-	}
-	return input, "matches: " + strings.Join(names, ", ")
-}
-
-func (f *shareForm) render(width int) []string {
-	field := func(i int, label string) string {
-		marker := " "
-		if f.focus == i {
-			marker = ">"
-		}
-		return fmt.Sprintf("%s %s %s", marker, padRight(label, 10), f.inputAt(i).View())
-	}
-	modeLine := fmt.Sprintf("  %s %s   (Ctrl+T toggles)", padRight("Mode", 10), f.mode)
+	modeValue := styleInputText.Render(string(f.mode)) + "   " + styleHint.Render("(Ctrl+T toggles)")
 	if f.focus == 2 {
-		modeLine = fmt.Sprintf("> %s %s   (space/Left/Right/Ctrl+T toggles)", padRight("Mode", 10), f.mode)
+		modeValue = styleInputText.Render(string(f.mode)) + "   " + styleHint.Render("(space/Left/Right/Ctrl+T toggles)")
 	}
-	lines := []string{
-		styleTitle.Render("Add filesystem share"),
-		"",
-		field(0, "Source"),
-		field(1, "Name"),
-		modeLine,
-		"",
-		"Host absolute directory only. Guest path is /mnt/omp/<name>.",
-		"Tab in Source completes directories; Tab/Shift+Tab (or Up/Down) moves fields.",
-		"Defaults: read-only, with the name generated from the source directory.",
+	sourceMax := width - 13
+	if sourceMax < 4 {
+		sourceMax = 4
 	}
-	if f.hint != "" {
-		lines = append(lines, "completion: "+truncateLine(f.hint, width-12))
+	sourceLabel := truncateLeft(f.sourcePath(), sourceMax)
+	if f.useCWD {
+		sourceLabel = policy.CWDSource
+		if f.cwd != "" {
+			sourceLabel = policy.CWDSource + " → " + truncateLeft(f.cwd, max(1, sourceMax-len(policy.CWDSource)-3))
+		}
 	}
-	if f.err != "" {
+	sourceValue := styleInputText.Render(sourceLabel)
+	lines := []string{styleTitle.Render("Add filesystem share")}
+	if rows >= 8 {
 		lines = append(lines, "")
-		lines = append(lines, wrapText("! "+f.err, width)...)
+	}
+	lines = append(lines,
+		renderFormField(f.focus == 1, "Name", f.name.View()),
+		renderFormField(f.focus == 0, "Source", sourceValue),
+	)
+	trailing := []string{renderFormField(f.focus == 2, "Mode", modeValue)}
+	if f.err != "" {
+		trailing = append(trailing, "")
+		trailing = append(trailing, wrapStyled("! "+f.err, width, styleError)...)
+	}
+	browserRows := rows - len(lines) - len(trailing)
+	if browserRows > 8 {
+		browserRows = 8
+	}
+	if browserRows < 0 {
+		browserRows = 0
+	}
+	lines = append(lines, f.browser.render(width, browserRows, f.focus == 0)...)
+	lines = append(lines, trailing...)
+
+	hints := appendHintLines(nil, width,
+		"Up/Down select · Enter open · Backspace parent · . hidden · c CWD special",
+		"Tab uses source; Enter on Name or Mode adds the share. cwd resolves to the supervisor working directory.",
+		"Guest path /mnt/omp/<name>; read-only and generated name by default.",
+	)
+	remaining := rows - len(lines)
+	if remaining > 0 && len(hints) > 0 {
+		if remaining >= 2 {
+			lines = append(lines, "")
+			remaining--
+		}
+		if remaining > len(hints) {
+			remaining = len(hints)
+		}
+		lines = append(lines, hints[:remaining]...)
+	}
+	if len(lines) > rows {
+		lines = lines[:rows]
 	}
 	return wrapPlainLines(lines, width)
 }
@@ -307,11 +394,12 @@ func (f *shareForm) render(width int) []string {
 // Add network rule form
 
 type networkForm struct {
-	isCIDR bool
-	target textinput.Model
-	ports  textinput.Model
-	focus  int // 0 kind, 1 target, 2 ports
-	err    string
+	action    policy.NetworkAction
+	isNetwork bool
+	target    textinput.Model
+	ports     textinput.Model
+	focus     int // 0 action, 1 kind, 2 target, 3 ports
+	err       string
 }
 
 func newNetworkForm(width int) (*networkForm, tea.Cmd) {
@@ -320,21 +408,34 @@ func newNetworkForm(width int) (*networkForm, tea.Cmd) {
 		inputWidth = 16
 	}
 	f := &networkForm{
+		action: policy.NetworkAllow,
 		target: newInput(inputWidth, 512),
 		ports:  newInput(inputWidth, 512),
-		focus:  1,
+		focus:  2,
 	}
-	f.target.Placeholder = "example.com or *.example.com"
-	f.ports.SetValue("443")
+	f.ports.Placeholder = "0-65535 if blank; e.g. 443, 80,443, 8000-9000"
 	f.syncPlaceholder()
 	return f, f.target.Focus()
 }
 
-func (f *networkForm) syncPlaceholder() {
-	if f.isCIDR {
-		f.target.Placeholder = "203.0.113.0/24 or 127.0.0.1/32"
+func (f *networkForm) toggleAction() {
+	if f.action == policy.NetworkDeny {
+		f.action = policy.NetworkAllow
 	} else {
-		f.target.Placeholder = "example.com or *.example.com"
+		f.action = policy.NetworkDeny
+	}
+}
+
+func (f *networkForm) toggleKind() {
+	f.isNetwork = !f.isNetwork
+	f.syncPlaceholder()
+}
+
+func (f *networkForm) syncPlaceholder() {
+	if f.isNetwork {
+		f.target.Placeholder = "172.16.0.0/16 or 0.0.0.0/0"
+	} else {
+		f.target.Placeholder = "example.com, *.example.com, 172.16.44.107"
 	}
 }
 
@@ -348,61 +449,57 @@ func (f *networkForm) setWidth(width int) {
 }
 
 func (f *networkForm) inputAt(i int) *textinput.Model {
-	if i == 1 {
+	if i == 2 {
 		return &f.target
 	}
 	return &f.ports
 }
 
 func (f *networkForm) moveFocus(delta int) tea.Cmd {
-	if f.focus != 0 {
+	if f.focus >= 2 {
 		f.inputAt(f.focus).Blur()
 	}
-	f.focus = (f.focus + delta + 3) % 3
-	if f.focus != 0 {
+	f.focus = (f.focus + delta + 4) % 4
+	if f.focus >= 2 {
 		return f.inputAt(f.focus).Focus()
 	}
 	return nil
 }
 
 func (f *networkForm) render(width int) []string {
-	kind := "Hostname"
-	examples := "Host examples: example.com (exact)   *.example.com (subdomains only)"
-	if f.isCIDR {
-		kind = "CIDR"
-		examples = "CIDR examples: 203.0.113.0/24   loopback 127.0.0.1/32   private 10.0.0.0/8"
+	action := "Allow"
+	if f.action == policy.NetworkDeny {
+		action = "Deny"
 	}
-	field := func(i int, label, value string) string {
-		marker := " "
-		if f.focus == i {
-			marker = ">"
-		}
-		return fmt.Sprintf("%s %s %s", marker, padRight(label, 10), value)
+	kind := "Host"
+	examples := "Host target: hostname, *.wildcard, or exact IPv4 such as 172.16.44.107."
+	if f.isNetwork {
+		kind = "Network"
+		examples = "Network target: IPv4 CIDR such as 0.0.0.0/0, 172.16.0.0/16, or 127.0.0.1/32."
 	}
-	kindLine := field(0, "Kind", kind+"   (Ctrl+T toggles Hostname/CIDR)")
-	var targetLine, portsLine string
-	if f.focus == 0 {
-		targetLine = "  " + padRight("Target", 10) + " " + f.target.View()
-		portsLine = "  " + padRight("Ports", 10) + " " + f.ports.View()
-	} else {
-		targetLine = field(1, "Target", f.target.View())
-		portsLine = field(2, "Ports", f.ports.View())
-	}
+	actionLine := renderFormField(f.focus == 0, "Action",
+		styleInputText.Render(action)+"  "+styleHint.Render("(Ctrl+A)"))
+	kindLine := renderFormField(f.focus == 1, "Kind",
+		styleInputText.Render(kind)+"  "+styleHint.Render("(Ctrl+T)"))
+	targetLine := renderFormField(f.focus == 2, "Target", f.target.View())
+	portsLine := renderFormField(f.focus == 3, "Ports", f.ports.View())
 	lines := []string{
-		styleTitle.Render("Add network allow rule"),
+		styleTitle.Render("Add network rule"),
 		"",
+		actionLine,
 		kindLine,
 		targetLine,
 		portsLine,
 		"",
-		examples,
-		"Ports: comma- or space-separated 1-65535 (e.g. 443 or 80,443).",
-		"Tab/Shift+Tab (or Up/Down) moves fields.",
-		"Default port is 443.",
 	}
+	lines = appendHintLines(lines, width,
+		examples,
+		"Precedence: host rules override network rules; within each layer deny beats allow.",
+		"Unmatched traffic is denied. Ports: comma/space separated ports or ranges (0-65535); blank = 0-65535. Default: allow, host.",
+	)
 	if f.err != "" {
 		lines = append(lines, "")
-		lines = append(lines, wrapText("! "+f.err, width)...)
+		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
 	}
 	return wrapPlainLines(lines, width)
 }

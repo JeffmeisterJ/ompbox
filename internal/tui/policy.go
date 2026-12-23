@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"omp-sandbox/internal/control"
 	"omp-sandbox/internal/policy"
 	"omp-sandbox/internal/protocol"
@@ -49,6 +50,14 @@ type policyModel struct {
 	connErr   string
 	statusMsg string
 
+	presets    []policy.Preset
+	presetsErr string
+	presetSel  int
+	presetForm *presetForm
+
+	lastShareDir    string
+	pendingShareDir string
+
 	fsForm        *shareForm
 	netForm       *networkForm
 	confirm       *confirmState
@@ -80,7 +89,7 @@ type policyUSBTickMsg time.Time
 
 func newPolicyModel(dataRoot, runtimeRoot, name string, fromManager bool) *policyModel {
 	client, _ := control.NewClient(dataRoot, runtimeRoot, name)
-	return &policyModel{
+	m := &policyModel{
 		dataRoot:    dataRoot,
 		runtimeRoot: runtimeRoot,
 		name:        name,
@@ -90,6 +99,8 @@ func newPolicyModel(dataRoot, runtimeRoot, name string, fromManager bool) *polic
 		height:      24,
 		busy:        make(map[string]bool),
 	}
+	m.reloadPresets()
+	return m
 }
 
 func (m *policyModel) Init() tea.Cmd {
@@ -186,6 +197,9 @@ func (m *policyModel) update(msg tea.Msg) tea.Cmd {
 		if m.netForm != nil {
 			m.netForm.setWidth(m.width)
 		}
+		if m.presetForm != nil {
+			m.presetForm.setWidth(m.width)
+		}
 		return nil
 	case snapshotMsg:
 		return m.handleSnapshot(msg)
@@ -264,16 +278,24 @@ func (m *policyModel) handleMutation(msg policyMutationMsg) tea.Cmd {
 	if errText := responseError(msg.resp, msg.err); errText != "" {
 		m.actionErr = msg.label + ": " + errText
 		m.statusMsg = msg.label + " failed"
+		if msg.tag == "addShare" {
+			m.pendingShareDir = ""
+		}
 		return nil
 	}
 	m.actionErr = ""
 	switch msg.tag {
 	case "addShare":
+		if m.pendingShareDir != "" {
+			m.lastShareDir = m.pendingShareDir
+		}
+		m.pendingShareDir = ""
 		if m.fsForm != nil {
 			m.fsForm = nil
 		}
 		m.statusMsg = "filesystem share added"
 	case "removeShare":
+		m.lastShareDir = ""
 		m.statusMsg = "filesystem share removal applied"
 	case "setShareMode":
 		m.statusMsg = "filesystem share mode applied"
@@ -284,6 +306,9 @@ func (m *policyModel) handleMutation(msg policyMutationMsg) tea.Cmd {
 		m.statusMsg = "network rule added"
 	case "removeNetworkRule":
 		m.statusMsg = "network rule removed"
+	case "applyPreset":
+		m.lastShareDir = ""
+		m.statusMsg = "policy preset applied"
 	case "authorizeUsb":
 		m.statusMsg = "USB authorization applied"
 	case "revokeUsb":
@@ -350,6 +375,9 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.netForm != nil {
 		return m.handleNetFormKey(msg)
 	}
+	if m.presetForm != nil {
+		return m.handlePresetFormKey(msg)
+	}
 	if m.confirm != nil {
 		return m.handleConfirmKey(msg)
 	}
@@ -378,9 +406,9 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	case "tab":
-		return m.setTab((m.tab + 1) % 4)
+		return m.setTab((m.tab + 1) % 5)
 	case "shift+tab":
-		return m.setTab((m.tab + 3) % 4)
+		return m.setTab((m.tab + 4) % 5)
 	case "1":
 		return m.setTab(0)
 	case "2":
@@ -389,7 +417,14 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.setTab(2)
 	case "4":
 		return m.setTab(3)
+	case "5":
+		return m.setTab(4)
 	case "r":
+		if m.tab == 4 {
+			m.reloadPresets()
+			m.statusMsg = "presets refreshed"
+			return nil
+		}
 		return m.refreshNow()
 	}
 
@@ -466,6 +501,21 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case "o":
 			return m.statusAttach()
 		}
+	case 4:
+		switch key {
+		case "up", "k":
+			m.presetSel = clampIndex(m.presetSel-1, len(m.presets))
+			return nil
+		case "down", "j":
+			m.presetSel = clampIndex(m.presetSel+1, len(m.presets))
+			return nil
+		case "enter":
+			return m.confirmApplyPreset()
+		case "s":
+			return m.openSavePresetForm()
+		case "d":
+			return m.confirmDeletePreset()
+		}
 	}
 	return nil
 }
@@ -483,10 +533,13 @@ func (m *policyModel) statusPageStep() int {
 }
 
 func (m *policyModel) setTab(tab int) tea.Cmd {
-	if tab < 0 || tab > 3 || tab == m.tab {
+	if tab < 0 || tab > 4 || tab == m.tab {
 		return nil
 	}
 	m.tab = tab
+	if tab == 4 {
+		m.reloadPresets()
+	}
 	if tab == 2 {
 		if cmd := m.startUSBCheck(); cmd != nil {
 			m.statusMsg = "scanning USB ..."
@@ -538,16 +591,26 @@ func (m *policyModel) openShareForm() tea.Cmd {
 		m.statusMsg = "add share blocked"
 		return nil
 	}
-	form, cmd := newShareForm(m.width)
+	startDir := m.lastShareDir
+	if startDir == "" && m.hasSnapshot {
+		shares := m.snapshot.Policy.Shares
+		for i := len(shares) - 1; i >= 0; i-- {
+			if !policy.IsCWDSource(shares[i].Source) {
+				startDir = shares[i].Source
+				break
+			}
+		}
+	}
+	form, cmd := newShareForm(m.width, startDir)
 	m.fsForm = form
-	m.statusMsg = "add filesystem share"
+	m.statusMsg = "add filesystem share (starts in " + form.browser.dir + ")"
 	return cmd
 }
 
 func (m *policyModel) handleFSFormKey(msg tea.KeyMsg) tea.Cmd {
 	f := m.fsForm
 	key := msg.String()
-	if key == "q" && f.focus == 2 {
+	if key == "q" && f.focus != 1 {
 		return m.quit()
 	}
 	switch key {
@@ -564,27 +627,56 @@ func (m *policyModel) handleFSFormKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "tab":
 		if f.focus == 0 {
-			old := f.source.Value()
-			if isExistingDir(old) {
-				f.hint = "directory exists"
-				return f.moveFocus(1)
-			}
-			completed, hint := completeDirectoryPath(old)
-			f.hint = hint
-			if completed != old {
-				f.source.SetValue(completed)
-				if !f.nameEdited {
-					f.name.SetValue(shareNameFromSource(completed))
-				}
-				return nil
-			}
+			f.syncShareName()
 		}
 		return f.moveFocus(1)
-	case "shift+tab", "up":
+	case "shift+tab":
+		return f.moveFocus(-1)
+	case "up":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			f.browser.move(-1)
+			return nil
+		}
 		return f.moveFocus(-1)
 	case "down":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			f.browser.move(1)
+			return nil
+		}
 		return f.moveFocus(1)
+	case "pgup":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			f.browser.page(-1, 5)
+		}
+		return nil
+	case "pgdown":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			f.browser.page(1, 5)
+		}
+		return nil
+	case "home":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			f.browser.home(false)
+		}
+		return nil
+	case "end":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			f.browser.home(true)
+		}
+		return nil
 	case "enter":
+		if f.focus == 0 {
+			f.useDirectorySource()
+			_ = f.browser.enter()
+			f.syncShareName()
+			return nil
+		}
 		return m.submitShareForm()
 	default:
 		if f.focus == 2 {
@@ -598,16 +690,35 @@ func (m *policyModel) handleFSFormKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		if f.focus == 0 {
-			old := f.source.Value()
-			var cmd tea.Cmd
-			f.source, cmd = f.source.Update(msg)
-			if f.source.Value() != old {
-				f.hint = ""
-				if !f.nameEdited {
-					f.name.SetValue(shareNameFromSource(f.source.Value()))
+			switch key {
+			case "k":
+				f.useDirectorySource()
+				f.browser.move(-1)
+			case "j":
+				f.useDirectorySource()
+				f.browser.move(1)
+			case "l", "right":
+				f.useDirectorySource()
+				_ = f.browser.enter()
+				f.syncShareName()
+			case "left", "backspace":
+				f.useDirectorySource()
+				_ = f.browser.parent()
+				f.syncShareName()
+			case ".":
+				f.useDirectorySource()
+				_ = f.browser.toggleHidden()
+			case "r":
+				_ = f.browser.refresh()
+			case "c":
+				if f.useCWD {
+					f.useDirectorySource()
+				} else {
+					f.useCWDSource()
 				}
+				m.statusMsg = "share source: " + f.sourcePath()
 			}
-			return cmd
+			return nil
 		}
 		f.nameEdited = true
 		var cmd tea.Cmd
@@ -638,7 +749,7 @@ func (m *policyModel) submitShareForm() tea.Cmd {
 		return m.setShareFormError(errors.New("policy snapshot not loaded yet"))
 	}
 	f.err = ""
-	sourceRaw := strings.TrimSpace(f.source.Value())
+	sourceRaw := strings.TrimSpace(f.sourcePath())
 	if sourceRaw == "" {
 		return m.setShareFormError(errors.New("source path is required"))
 	}
@@ -669,6 +780,11 @@ func (m *policyModel) submitShareForm() tea.Cmd {
 	}
 	f.err = ""
 	m.fsForm = nil
+	if policy.IsCWDSource(canon) {
+		m.pendingShareDir = ""
+	} else {
+		m.pendingShareDir = canon
+	}
 	return m.launchMutation("fs", "addShare", "add share "+name,
 		protocol.MethodAddShare,
 		protocol.AddShareParams{Name: name, Source: canon, Mode: f.mode},
@@ -761,7 +877,7 @@ func (m *policyModel) openNetworkForm() tea.Cmd {
 func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 	f := m.netForm
 	key := msg.String()
-	if key == "q" && f.focus == 0 {
+	if key == "q" && f.focus < 2 {
 		return m.quit()
 	}
 	switch key {
@@ -769,9 +885,11 @@ func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 		m.netForm = nil
 		m.statusMsg = "add network rule cancelled"
 		return nil
+	case "ctrl+a":
+		f.toggleAction()
+		return nil
 	case "ctrl+t":
-		f.isCIDR = !f.isCIDR
-		f.syncPlaceholder()
+		f.toggleKind()
 		return nil
 	case "tab", "down":
 		return f.moveFocus(1)
@@ -780,15 +898,20 @@ func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 	case "enter":
 		return m.submitNetworkForm()
 	default:
-		if f.focus == 0 {
+		switch f.focus {
+		case 0:
 			if isSpaceKey(key) || key == "left" || key == "right" {
-				f.isCIDR = !f.isCIDR
-				f.syncPlaceholder()
+				f.toggleAction()
+			}
+			return nil
+		case 1:
+			if isSpaceKey(key) || key == "left" || key == "right" {
+				f.toggleKind()
 			}
 			return nil
 		}
 		var cmd tea.Cmd
-		if f.focus == 1 {
+		if f.focus == 2 {
 			f.target, cmd = f.target.Update(msg)
 		} else {
 			f.ports, cmd = f.ports.Update(msg)
@@ -821,17 +944,17 @@ func (m *policyModel) submitNetworkForm() tea.Cmd {
 	f.err = ""
 	target := strings.TrimSpace(f.target.Value())
 	if target == "" {
-		if f.isCIDR {
-			return m.setNetFormError(errors.New("CIDR target is required"))
+		if f.isNetwork {
+			return m.setNetFormError(errors.New("network target is required"))
 		}
-		return m.setNetFormError(errors.New("hostname target is required"))
+		return m.setNetFormError(errors.New("host target is required"))
 	}
-	ports, err := policy.ParsePorts(f.ports.Value())
+	ports, portRanges, err := policy.ParsePortRanges(f.ports.Value())
 	if err != nil {
 		return m.setNetFormError(err)
 	}
-	rule := policy.NetworkRule{Ports: ports}
-	if f.isCIDR {
+	rule := policy.NetworkRule{Action: f.action, Ports: ports, PortRanges: portRanges}
+	if f.isNetwork {
 		rule.CIDR = target
 	} else {
 		rule.Host = target
@@ -851,11 +974,11 @@ func (m *policyModel) submitNetworkForm() tea.Cmd {
 	if len(m.snapshot.Policy.Network) >= policy.MaxNetRules {
 		return m.setNetFormError(fmt.Errorf("limit of %d network rules reached", policy.MaxNetRules))
 	}
-	label := "add network rule " + target
+	label := fmt.Sprintf("add network %s rule %s", norm.Action, target)
 	m.netForm = nil
 	return m.launchMutation("net", "addNetworkRule", label,
 		protocol.MethodAddNetworkRule,
-		protocol.AddNetworkRuleParams{Host: norm.Host, CIDR: norm.CIDR, Ports: norm.Ports},
+		protocol.AddNetworkRuleParams{Action: norm.Action, Host: norm.Host, CIDR: norm.CIDR, Ports: norm.Ports, PortRanges: norm.PortRanges},
 		false)
 }
 
@@ -876,15 +999,19 @@ func (m *policyModel) confirmRemoveNetwork() tea.Cmd {
 	}
 	m.netSel = clampIndex(m.netSel, len(rules))
 	r := rules[m.netSel]
+	action := string(r.Action)
+	if action == "" {
+		action = string(policy.NetworkAllow)
+	}
 	target := r.Host
 	kind := "host"
 	if r.CIDR != "" {
 		target = r.CIDR
-		kind = "CIDR"
+		kind = "network"
 	}
-	desc := fmt.Sprintf("%s %s", kind, target)
+	desc := fmt.Sprintf("%s %s %s", action, kind, target)
 	c := newConfirm(confirmNetworkRemove, "Remove network rule",
-		fmt.Sprintf("Remove network rule %s ports %s?", desc, formatPorts(r.Ports)),
+		fmt.Sprintf("Remove network rule %s ports %s?", desc, r.PortsString()),
 		"Any active flows allowed only by this rule will be closed immediately.",
 		"The VM keeps running; other rules stay active.")
 	c.id = r.ID
@@ -1190,6 +1317,13 @@ func (m *policyModel) applyConfirm() tea.Cmd {
 		}
 		return m.launchMutation("vm", "stopVM", "stop VM "+name,
 			protocol.MethodStop, nil, false)
+	case confirmApplyPreset:
+		return m.launchMutation("preset", "applyPreset", "apply preset "+c.presetName,
+			protocol.MethodApplyPolicy,
+			protocol.ApplyPolicyParams{Policy: c.presetPolicy},
+			false)
+	case confirmPresetDelete:
+		return m.deletePreset(c.presetName)
 	}
 	return nil
 }
@@ -1200,7 +1334,14 @@ func (m *policyModel) applyConfirm() tea.Cmd {
 func (m *policyModel) view() string {
 	width, height := defaultSize(m.width, m.height)
 	innerWidth := frameInnerWidth(width)
-	top := m.tabBar()
+	modal := m.help || m.confirm != nil || m.fsForm != nil || m.netForm != nil || m.presetForm != nil
+	var top []string
+	if !modal {
+		top = m.tabBar()
+	}
+	status := m.bottomLines(innerWidth)
+	actions := m.actionButtons()
+	capacity := menuBodyRows(width, height, top, status, actions)
 	var body []string
 	switch {
 	case m.help:
@@ -1209,16 +1350,14 @@ func (m *policyModel) view() string {
 		body = m.confirm.render(innerWidth)
 	case m.fsForm != nil:
 		m.fsForm.setWidth(innerWidth)
-		body = m.fsForm.render(innerWidth)
+		body = m.fsForm.render(innerWidth, capacity)
 	case m.netForm != nil:
 		m.netForm.setWidth(innerWidth)
 		body = m.netForm.render(innerWidth)
+	case m.presetForm != nil:
+		m.presetForm.setWidth(innerWidth)
+		body = m.presetForm.render(innerWidth, m.snapshot.Policy)
 	default:
-	}
-	status := m.bottomLines(innerWidth)
-	actions := m.actionButtons()
-	if !m.help && m.confirm == nil && m.fsForm == nil && m.netForm == nil {
-		capacity := menuBodyRows(width, height, top, status, actions)
 		switch m.tab {
 		case 0:
 			body = m.filesystemBody(innerWidth, capacity)
@@ -1228,6 +1367,8 @@ func (m *policyModel) view() string {
 			body = m.usbBody(innerWidth, capacity)
 		case 3:
 			body = m.statusBody(innerWidth, capacity)
+		case 4:
+			body = m.presetsBody(innerWidth, capacity)
 		}
 	}
 	return composeFramedMenu(width, height, m.frameTitle(), top, body, status, actions)
@@ -1245,26 +1386,57 @@ func (m *policyModel) frameTitle() string {
 		gen = fmt.Sprint(m.snapshot.Generation)
 		errs = snapshotErrorCount(m.snapshot)
 	}
-	return fmt.Sprintf("🛰  OMP//SANDBOX :: policy instance=%s vm=%s gen=%s errors=%d",
-		m.name, vm, gen, errs)
+	vmStyle := styleStateStopped
+	switch vm {
+	case "running":
+		vmStyle = styleStateRunning
+	case "starting", "stopping":
+		vmStyle = styleStateBusy
+	}
+	errStyle := styleHint
+	if errs > 0 {
+		errStyle = styleError
+	}
+	title := styleIconMagenta.Render(iconSatellite) + " " +
+		styleBrand.Render("OMP//SANDBOX") +
+		styleTitleSep.Render(" › ") +
+		styleTitleBar.Render(fmt.Sprintf("policy instance=%s", m.name)) + " " +
+		vmStyle.Render("vm="+vm) + " " +
+		styleHint.Render("gen="+gen) + " " +
+		errStyle.Render(fmt.Sprintf("errors=%d", errs))
+	return title
 }
 
 func (m *policyModel) tabBar() []string {
-	tabs := []string{"📁 Filesystem", "🌐 Network", "🔌 USB", "📊 Status"}
-	busyByTab := []string{"fs", "net", "usb", "vm"}
-	parts := make([]string, 4)
+	type tabSpec struct {
+		icon  string
+		label string
+		style lipgloss.Style
+	}
+	tabs := []tabSpec{
+		{iconFiles, "Filesystem", styleIconCyan},
+		{iconNetwork, "Network", styleIconAmber},
+		{iconUSB, "USB", styleIconMagenta},
+		{iconStatus, "Status", styleIconNeon},
+		{iconPreset, "Presets", styleIconLavender},
+	}
+	busyByTab := []string{"fs", "net", "usb", "vm", "preset"}
+	parts := make([]string, 5)
 	anyBusy := false
-	for i := range 4 {
-		part := fmt.Sprintf("%d %s", i+1, tabs[i])
-		busy := m.busy[busyByTab[i]]
-		if busy {
-			part += "*"
+	for i := range 5 {
+		tab := tabs[i]
+		busyMark := ""
+		if m.busy[busyByTab[i]] {
+			busyMark = "*"
 			anyBusy = true
 		}
 		if i == m.tab {
-			parts[i] = styleTabActive.Render("[" + part + "]")
+			part := fmt.Sprintf("▸ %d %s %s%s", i+1, tab.icon, tab.label, busyMark)
+			parts[i] = styleTabActive.Render(" " + part + " ")
 		} else {
-			parts[i] = styleTabInactive.Render(" " + part + " ")
+			parts[i] = styleTabInactive.Render(fmt.Sprintf(" %d ", i+1)) +
+				tab.style.Render(tab.icon) +
+				styleTabInactive.Render(" "+tab.label+busyMark+" ")
 		}
 	}
 	tabLine := strings.Join(parts, " ")
@@ -1282,8 +1454,31 @@ func (m *policyModel) actionButtons() []actionButton {
 		return confirmActionButtons()
 	}
 	if m.fsForm != nil {
+		f := m.fsForm
+		if f.focus == 0 {
+			hasEntries := f.browser != nil && len(f.browser.entries) > 0
+			hiddenLabel := "Show hidden"
+			if f.browser != nil && f.browser.showHidden {
+				hiddenLabel = "Hide hidden"
+			}
+			cwdLabel := "Use CWD"
+			if f.useCWD {
+				cwdLabel = "Use Dir"
+			}
+			return []actionButton{
+				{Key: "Up/Down", Label: "Navigate", Enabled: hasEntries},
+				{Key: "Enter", Label: "Open Dir", Enabled: hasEntries},
+				{Key: "Backspace", Label: "Parent", Enabled: f.browser != nil && f.browser.dir != "/"},
+				{Key: ".", Label: hiddenLabel, Enabled: f.browser != nil},
+				{Key: "c", Label: cwdLabel, Enabled: true},
+				{Key: "Tab", Label: "Use & Next", Enabled: true},
+				{Key: "Ctrl+T", Label: "Mode", Enabled: true},
+				{Key: "Esc", Label: "Cancel", Enabled: true},
+				{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+			}
+		}
 		return []actionButton{
-			{Key: "Tab", Label: "Next/Complete", Enabled: true},
+			{Key: "Tab", Label: "Next", Enabled: true},
 			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
 			{Key: "Ctrl+T", Label: "Mode", Enabled: true},
 			{Key: "Enter", Label: "Add", Enabled: true},
@@ -1295,8 +1490,18 @@ func (m *policyModel) actionButtons() []actionButton {
 		return []actionButton{
 			{Key: "Tab", Label: "Next", Enabled: true},
 			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
+			{Key: "Ctrl+A", Label: "Action", Enabled: true},
 			{Key: "Ctrl+T", Label: "Kind", Enabled: true},
 			{Key: "Enter", Label: "Add", Enabled: true},
+			{Key: "Esc", Label: "Cancel", Enabled: true},
+			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+		}
+	}
+	if m.presetForm != nil {
+		return []actionButton{
+			{Key: "Tab", Label: "Next", Enabled: true},
+			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
+			{Key: "Enter", Label: "Save Preset", Enabled: true},
 			{Key: "Esc", Label: "Cancel", Enabled: true},
 			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
 		}
@@ -1358,6 +1563,18 @@ func (m *policyModel) actionButtons() []actionButton {
 			{Key: "s", Label: startStop, Enabled: hasSnap && !vmBusy},
 			{Key: "o", Label: "Attach", Enabled: hasSnap && !vmBusy},
 			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
+		}
+	case 4:
+		presetCustom := false
+		if p, ok := m.selectedPreset(); ok && !p.Builtin {
+			presetCustom = true
+		}
+		actions = []actionButton{
+			{Key: "Up/Down", Label: "Select", Enabled: len(m.presets) > 0},
+			{Key: "Enter", Label: "Apply", Enabled: hasSnap && len(m.presets) > 0 && !m.anyBusy()},
+			{Key: "s", Label: "Save Current", Enabled: hasSnap && !m.anyBusy()},
+			{Key: "d", Label: "Delete", Enabled: presetCustom && !m.anyBusy()},
+			{Key: "r", Label: "Refresh", Enabled: !m.anyBusy()},
 		}
 	}
 	actions = append(actions,
@@ -1495,7 +1712,7 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 		if i < len(shares) && i == m.fsSel {
 			line1 = highlightRow(line1, width)
 		}
-		out = append(out, line1, truncateLine(rows[i].line2, width))
+		out = append(out, line1, styleHint.Render(truncateLine(rows[i].line2, width)))
 	}
 	return out
 }
@@ -1507,7 +1724,7 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 	rules := m.snapshot.Policy.Network
 	lines := []string{styleInfo.Render(fmt.Sprintf("Total active flows: %d", m.snapshot.ActiveFlows))}
 	if len(rules) == 0 {
-		lines = append(lines, styleHint.Render("No network rules. Press a to add one."))
+		lines = append(lines, styleHint.Render("No network rules. Press a to add an allow or deny rule."))
 		return lines
 	}
 	m.netSel = clampIndex(m.netSel, len(rules))
@@ -1516,16 +1733,21 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 		rowsCap = 1
 	}
 	start, end := window(len(rules), m.netSel, rowsCap)
-	header := "  " + padRight("KIND", 4) + " " + padRight("TARGET", 24) + " " +
-		padRight("PORTS", 16) + " " + padRight("FLOW", 4) + " " + "STATE"
+	header := "  " + padRight("ACT", 5) + " " + padRight("KIND", 7) + " " +
+		padRight("TARGET", 22) + " " + padRight("PORTS", 14) + " " +
+		padRight("FLOW", 4) + " " + "STATE"
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(rules))
 	lines = append(lines, styleColumnHeader.Render(padANSI(truncateLine(header, width), width)))
 	for i := start; i < end; i++ {
 		r := rules[i]
+		action := string(r.Action)
+		if action == "" {
+			action = string(policy.NetworkAllow)
+		}
 		kind := "host"
 		target := r.Host
 		if r.CIDR != "" {
-			kind = "cidr"
+			kind = "network"
 			target = r.CIDR
 		}
 		state := "pending"
@@ -1542,9 +1764,9 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 		if i == m.netSel {
 			marker = ">"
 		}
-		line := fmt.Sprintf("%s %s %s %s %4d %s",
-			marker, padRight(kind, 4), padRight(target, 24),
-			padRight(formatPorts(r.Ports), 16), flows, state)
+		line := fmt.Sprintf("%s %s %s %s %s %4d %s",
+			marker, padRight(action, 5), padRight(kind, 7), padRight(target, 22),
+			padRight(r.PortsString(), 14), flows, state)
 		if strings.TrimSpace(errText) != "" {
 			line += " ! " + sanitize(errText)
 		}
@@ -1633,7 +1855,7 @@ func (m *policyModel) usbBody(width, capacity int) []string {
 		if i == m.usbSel {
 			line1 = highlightRow(line1, width)
 		}
-		lines = append(lines, line1, truncateLine(extra, width))
+		lines = append(lines, line1, styleHint.Render(truncateLine(extra, width)))
 	}
 	return lines
 }
@@ -1661,7 +1883,7 @@ func (m *policyModel) statusLines(width int) []string {
 	if strings.TrimSpace(snap.Error) != "" {
 		lines = append(lines, "Supervisor error: "+snap.Error)
 	}
-	lines = append(lines, "", "Item status:")
+	lines = append(lines, "", styleSection.Render("Item status:"))
 	if len(snap.Items) == 0 {
 		lines = append(lines, "  (none)")
 	}
@@ -1674,10 +1896,10 @@ func (m *policyModel) statusLines(width int) []string {
 			it.Kind, label, it.Desired, it.Actual, it.State, it.Flows)
 		lines = append(lines, line)
 		if strings.TrimSpace(it.Error) != "" {
-			lines = append(lines, "      error: "+it.Error)
+			lines = append(lines, styleError.Render("      error: "+it.Error))
 		}
 	}
-	lines = append(lines, "", "Supervisor events (last 100):")
+	lines = append(lines, "", styleSection.Render("Supervisor events (last 100):"))
 	events := snap.Events
 	if len(events) > 100 {
 		events = events[len(events)-100:]
@@ -1694,6 +1916,10 @@ func (m *policyModel) statusLines(width int) []string {
 	}
 	var wrapped []string
 	for _, line := range lines {
+		if strings.ContainsRune(line, '\x1b') {
+			wrapped = append(wrapped, line)
+			continue
+		}
 		wrapped = append(wrapped, wrapText(line, width)...)
 	}
 	return wrapped
@@ -1723,15 +1949,21 @@ func policyHelpLines() []string {
 	return []string{
 		styleTitle.Render("Keyboard help - policy screen"),
 		"",
-		"1-4 / Tab / Shift+Tab  switch tabs",
+		"1-5 / Tab / Shift+Tab  switch tabs",
 		"Up/Down or j/k         select a row (Status tab: scroll)",
 		"Filesystem: a add, m ro/rw (confirm), d remove (confirm)",
-		"  Add form: Tab completes host dirs; source/name/mode fields; Ctrl+T mode",
-		"Network:    a add host/CIDR (Ctrl+T kind), d remove (confirm; closes flows)",
+		"  Add share: Up/Down browse, Enter open dir, Backspace parent, . hidden, c cwd special, Tab use/next",
+		"  Add browser starts in CWD, or in the last added share directory; cwd resolves at supervisor start.",
+		"Network:    a add allow/deny host/network rule (Ctrl+A action, Ctrl+T kind)",
+		"  Ports blank = 0-65535; single ports and ranges (e.g. 80,443,8000-9000) are valid.",
+		"  Precedence: host rules override network rules; deny beats allow within each layer.",
+		"  Unmatched destinations are denied. d removes (confirm; closes affected flows).",
 		"USB:        Space authorize/revoke, r rescan; table refreshes each second",
 		"  HID/input and mounted-storage authorization always asks confirmation",
 		"Status:     s start/stop (stop confirms), o attach, PgUp/PgDn scroll",
 		"            Ctrl-D during attach returns to TUI; running omp stays alive",
+		"Presets:    Up/Down select, Enter apply (confirm), s save current policy, d delete custom",
+		"            Built-in presets are compiled in; custom presets live in presets.json.",
 		"General:    r refresh, ? help, q quit TUI (VM keeps running), Ctrl+C quit",
 		"Esc:        close help/form/confirm; back to manager if opened from it",
 		"Confirmations start at No and are never preselected.",

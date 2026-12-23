@@ -383,11 +383,18 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.startRefresh()
 	case "n":
 		form, cmd := newNewInstanceForm(m.width)
+		presets, err := store.ListPresets(m.dataRoot)
+		if err != nil {
+			form.presetsErr = err.Error()
+		}
+		form.setPresets(presets)
 		form.name.SetValue(m.suggestedInstanceName())
 		m.form = form
 		m.statusMsg = "creating a new instance"
 		return cmd
 	case "enter":
+		return m.startAttach()
+	case "e":
 		row, ok := m.selectedRow()
 		if !ok {
 			return nil
@@ -398,8 +405,6 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		return m.openPolicy(name)
-	case "o":
-		return m.startAttach()
 	case "s":
 		return m.startOrStopVM()
 	case "d":
@@ -583,6 +588,18 @@ func (m *managerModel) handleNewFormKey(msg tea.KeyMsg) tea.Cmd {
 		return f.moveFocus(1)
 	case "shift+tab", "up":
 		return f.moveFocus(-1)
+	case "left":
+		if f.focus == 4 {
+			f.cyclePreset(-1)
+			return nil
+		}
+		return f.updateFocused(msg)
+	case "right":
+		if f.focus == 4 {
+			f.cyclePreset(1)
+			return nil
+		}
+		return f.updateFocused(msg)
 	case "enter":
 		return m.submitNewForm()
 	default:
@@ -658,6 +675,10 @@ func (m *managerModel) submitNewForm() tea.Cmd {
 		m.statusMsg = "validation failed"
 		return nil
 	}
+	initialPolicy := policy.Empty()
+	if preset, ok := f.selectedPreset(); ok {
+		initialPolicy = preset.Policy.Clone()
+	}
 	f.submitting = true
 	f.err = ""
 	m.actionErr = ""
@@ -668,6 +689,7 @@ func (m *managerModel) submitNewForm() tea.Cmd {
 		VCPUs:     vcpus,
 		DiskGiB:   disk,
 		BaseImage: image,
+		Policy:    initialPolicy,
 	}
 	dataRoot := m.dataRoot
 	return func() tea.Msg {
@@ -707,7 +729,11 @@ func (m *managerModel) view() string {
 		capacity := menuBodyRows(width, height, nil, status, actions)
 		body = m.managerListBody(innerWidth, capacity)
 	}
-	return composeFramedMenu(width, height, "🖥  OMP//SANDBOX :: Instance manager", nil, body, status, actions)
+	title := styleIconNeon.Render(iconMonitor) + " " +
+		styleBrand.Render("OMP//SANDBOX") +
+		styleTitleSep.Render(" › ") +
+		styleTitleBar.Render("Instance manager")
+	return composeFramedMenu(width, height, title, nil, body, status, actions)
 }
 
 func (m *managerModel) managerStatusLines(width int, includeSelected bool) []string {
@@ -747,6 +773,7 @@ func (m *managerModel) managerActionButtons() []actionButton {
 	if m.form != nil {
 		return []actionButton{
 			{Key: "Tab/Shift+Tab", Label: "Field", Enabled: true},
+			{Key: "Left/Right", Label: "Preset", Enabled: m.form.focus == 4 && len(m.form.presets) > 1},
 			{Key: "Enter", Label: "Create", Enabled: true},
 			{Key: "Esc", Label: "Cancel", Enabled: true},
 			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
@@ -773,8 +800,8 @@ func (m *managerModel) managerActionButtons() []actionButton {
 	}
 	return []actionButton{
 		{Key: "Up/Down", Label: "Select", Enabled: len(m.rows) > 0},
-		{Key: "Enter", Label: "Open", Enabled: canAct},
-		{Key: "o", Label: "Attach", Enabled: canTransition},
+		{Key: "Enter", Label: "Enter VM", Enabled: canTransition},
+		{Key: "e", Label: "Policy", Enabled: canAct},
 		{Key: "n", Label: "New", Enabled: true},
 		{Key: "s", Label: startStopLabel, Enabled: canTransition},
 		{Key: "d", Label: "Destroy", Enabled: canAct && state == protocol.StateStopped},
@@ -834,9 +861,9 @@ func managerHelpLines() []string {
 	return []string{
 		styleTitle.Render("Keyboard help - instance manager"),
 		"",
-		"Enter                    open policy screen for selected instance",
-		"o                        attach; Ctrl-D detaches to this TUI while omp keeps running",
-		"n                        create a new instance",
+		"Enter                    enter selected VM (starts it if needed; Ctrl-D detaches while omp keeps running)",
+		"e                        edit live policy for selected instance",
+		"n                        create a new instance (choose policy preset with Left/Right on Policy)",
 		"s                        start VM, or stop running VM (stop asks confirmation)",
 		"d                        destroy stopped instance (asks confirmation; host shares kept)",
 		"r                        refresh instances and snapshots",
@@ -848,5 +875,6 @@ func managerHelpLines() []string {
 		"",
 		"All confirmations start at No; choose Yes explicitly or press y.",
 		"The bottom action bar always lists context commands; (key label) means unavailable.",
+		"Policy presets are chosen at creation and applied live from the Presets tab.",
 	}
 }
