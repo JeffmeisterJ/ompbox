@@ -51,6 +51,17 @@ type CreateParams struct {
 	VCPUs     int
 	DiskGiB   int
 	BaseImage string
+	// Policy seeds the instance's desired policy. Zero means empty/offline.
+	Policy policy.Policy
+}
+
+func prepareInitialPolicy(desired policy.Policy) (policy.Policy, error) {
+	pol, err := policy.PreparePolicyForApply(desired)
+	if err != nil {
+		return policy.Policy{}, fmt.Errorf("initial policy: %w", err)
+	}
+	pol.Generation = 1
+	return pol, nil
 }
 
 // CreateInstance atomically creates the instance directory. It refuses existing
@@ -132,8 +143,10 @@ func CreateInstance(root string, p CreateParams) (protocol.InstanceSpec, error) 
 	if err := writeJSONAtomic(filepath.Join(tmpDir, "instance.json"), spec, 0o600); err != nil {
 		return protocol.InstanceSpec{}, err
 	}
-	pol := policy.Empty()
-	pol.Generation = 1
+	pol, err := prepareInitialPolicy(p.Policy)
+	if err != nil {
+		return protocol.InstanceSpec{}, err
+	}
 	if err := SavePolicyAt(filepath.Join(tmpDir, "policy.json"), pol); err != nil {
 		return protocol.InstanceSpec{}, err
 	}
