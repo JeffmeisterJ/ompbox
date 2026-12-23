@@ -1,0 +1,3 @@
+/omp-sandbox
+*.test
+__pycache__/
