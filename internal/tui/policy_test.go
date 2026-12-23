@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"omp-sandbox/internal/policy"
 	"omp-sandbox/internal/protocol"
 )
@@ -356,6 +358,160 @@ func TestManagerDestroyRequiresStoppedAndConfirmation(t *testing.T) {
 	m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.confirm != nil || m.busy["demo"] {
 		t.Fatal("Enter on default No started destroy")
+	}
+}
+
+func TestActionBarsAreVisibleAndContextual(t *testing.T) {
+	m := newTestPolicyModel(ptrSnapshot(testSnapshot()))
+	requireButtons := func(view string, buttons ...string) {
+		t.Helper()
+		for _, b := range buttons {
+			if !strings.Contains(view, b) {
+				t.Fatalf("view missing button %q:\n%s", b, view)
+			}
+		}
+	}
+	requireButtons(stripANSI(m.View()),
+		"[a Add]", "[m Mode]", "[d Remove]", "[r Refresh]",
+		"[Tab/Shift+Tab Tabs]", "[Esc Back]", "[? Help]", "[q Quit]",
+	)
+
+	m.handleKey(keyRune('2'))
+	requireButtons(stripANSI(m.View()), "[a Add]", "[d Remove]", "[Esc Back]")
+	m.handleKey(keyRune('3'))
+	requireButtons(stripANSI(m.View()), "[Space Authorize/Revoke]", "r Rescan")
+	m.handleKey(keyRune('4'))
+	requireButtons(stripANSI(m.View()), "[s Stop VM]", "[o Attach]", "[Up/Down Scroll]")
+
+	// Forms and confirmations replace the bar with their own actions.
+	m.handleKey(keyRune('1'))
+	m.handleKey(keyRune('a'))
+	requireButtons(stripANSI(m.View()), "[Tab Next/Complete]", "[Ctrl+T Mode]", "[Enter Add]", "[Esc Cancel]")
+	m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m.handleKey(keyRune('d'))
+	requireButtons(stripANSI(m.View()), "[y/Y Yes]", "[n/Esc No]", "[Enter Apply]")
+
+	manager := newManagerModel(t.TempDir(), t.TempDir())
+	manager.width, manager.height = 80, 24
+	manager.rows = []managerRow{{spec: protocol.InstanceSpec{Name: "demo"}, state: protocol.StateStopped}}
+	requireButtons(stripANSI(manager.View()),
+		"[Up/Down Select]", "[Enter Open]", "[n New]", "[s Start VM]",
+		"[d Destroy]", "[r Refresh]", "[? Help]", "[q Quit]",
+	)
+}
+
+func TestActionBarSurvivesNarrowHeightAndErrors(t *testing.T) {
+	m := newTestPolicyModel(ptrSnapshot(testSnapshot()))
+	m.width, m.height = 40, 12
+	m.actionErr = "very long failure message " + strings.Repeat("detail ", 40)
+	m.connErr = "connection failure " + strings.Repeat("detail ", 30)
+	view := stripANSI(m.View())
+	for _, button := range []string{"[? Help]", "[q Quit]"} {
+		if !strings.Contains(view, button) {
+			t.Fatalf("policy action bar lost %q at 40x12:\n%s", button, view)
+		}
+	}
+	lines := strings.Split(view, "\n")
+	if len(lines) > 12 {
+		t.Fatalf("policy view has %d lines at height 12", len(lines))
+	}
+
+	manager := newManagerModel(t.TempDir(), t.TempDir())
+	manager.width, manager.height = 40, 12
+	manager.rows = []managerRow{{spec: protocol.InstanceSpec{Name: "demo"}, state: protocol.StateStopped}}
+	manager.actionErr = "very long failure message " + strings.Repeat("detail ", 40)
+	manager.loadErr = "list failed " + strings.Repeat("detail ", 30)
+	view = stripANSI(manager.View())
+	for _, button := range []string{"[? Help]", "[q Quit]"} {
+		if !strings.Contains(view, button) {
+			t.Fatalf("manager action bar lost %q at 40x12:\n%s", button, view)
+		}
+	}
+	if lines := strings.Split(view, "\n"); len(lines) > 12 {
+		t.Fatalf("manager view has %d lines at height 12", len(lines))
+	}
+}
+
+func TestConfigureTerminalColors(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	defer lipgloss.SetColorProfile(old)
+
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "truecolor")
+	configureTerminalColors()
+	if got := lipgloss.ColorProfile(); got != termenv.Ascii {
+		t.Fatalf("NO_COLOR profile = %v, want Ascii", got)
+	}
+
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("CI", "true")
+	configureTerminalColors()
+	if got := lipgloss.ColorProfile(); got != termenv.TrueColor {
+		t.Fatalf("truecolor profile with CI=true = %v, want TrueColor", got)
+	}
+
+	t.Setenv("COLORTERM", "")
+	t.Setenv("TERM", "xterm-256color")
+	configureTerminalColors()
+	if got := lipgloss.ColorProfile(); got != termenv.ANSI256 {
+		t.Fatalf("xterm-256color profile = %v, want ANSI256", got)
+	}
+}
+
+func TestFormDefaultsAndSuggestions(t *testing.T) {
+	form, _ := newShareForm(80)
+	if form.mode != policy.RO {
+		t.Fatalf("share form default mode = %q, want ro", form.mode)
+	}
+	if form.source.Placeholder == "" || form.name.Placeholder == "" {
+		t.Fatalf("share form placeholders missing: source=%q name=%q", form.source.Placeholder, form.name.Placeholder)
+	}
+
+	nf, _ := newNetworkForm(80)
+	if got := nf.ports.Value(); got != "443" {
+		t.Fatalf("network form default ports = %q, want 443", got)
+	}
+	if nf.isCIDR || nf.target.Placeholder == "" {
+		t.Fatalf("network form defaults: isCIDR=%v placeholder=%q", nf.isCIDR, nf.target.Placeholder)
+	}
+	before := nf.target.Placeholder
+	nf.isCIDR = true
+	nf.syncPlaceholder()
+	if nf.target.Placeholder == before {
+		t.Fatalf("network placeholder did not change for CIDR: %q", nf.target.Placeholder)
+	}
+
+	manager := newManagerModel(t.TempDir(), t.TempDir())
+	manager.width, manager.height = 80, 24
+	cmd := manager.handleKey(keyRune('n'))
+	if manager.form == nil {
+		t.Fatal("n did not open the new-instance form")
+	}
+	if cmd == nil {
+		t.Fatal("new-instance form did not focus its first input")
+	}
+	if got := manager.form.name.Value(); got != "sandbox" {
+		t.Fatalf("suggested instance name = %q, want sandbox", got)
+	}
+	if manager.form.memory.Value() != "4096" || manager.form.vcpus.Value() != "2" || manager.form.disk.Value() != "20" {
+		t.Fatalf("new-instance defaults: memory=%q vcpus=%q disk=%q",
+			manager.form.memory.Value(), manager.form.vcpus.Value(), manager.form.disk.Value())
+	}
+	requireButton := func(view, button string) {
+		t.Helper()
+		if !strings.Contains(stripANSI(view), button) {
+			t.Fatalf("form view missing %q:\n%s", button, stripANSI(view))
+		}
+	}
+	requireButton(manager.View(), "[Enter Create]")
+	requireButton(manager.View(), "[Esc Cancel]")
+
+	manager.form = nil
+	manager.rows = []managerRow{{spec: protocol.InstanceSpec{Name: "sandbox"}}}
+	manager.handleKey(keyRune('n'))
+	if got := manager.form.name.Value(); got != "sandbox-2" {
+		t.Fatalf("next suggested instance name = %q, want sandbox-2", got)
 	}
 }
 

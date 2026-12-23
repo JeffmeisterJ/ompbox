@@ -9,11 +9,68 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"omp-sandbox/internal/policy"
 	"omp-sandbox/internal/protocol"
 )
 
-var styleTitle = lipgloss.NewStyle().Bold(true)
+const (
+	colorNeon    = lipgloss.Color("46")  // matrix green
+	colorCyan    = lipgloss.Color("51")  // terminal cyan
+	colorAmber   = lipgloss.Color("214") // warning/status amber
+	colorRed     = lipgloss.Color("196") // alert red
+	colorMuted   = lipgloss.Color("245") // secondary text
+	colorDim     = lipgloss.Color("240") // disabled text
+	colorInk     = lipgloss.Color("232") // text on neon highlights
+	colorMagenta = lipgloss.Color("201") // accent
+)
+
+var (
+	styleBorder         = lipgloss.NewStyle().Foreground(colorNeon)
+	styleTitleBar       = lipgloss.NewStyle().Bold(true).Foreground(colorCyan)
+	styleTitle          = lipgloss.NewStyle().Bold(true).Foreground(colorNeon)
+	styleColumnHeader   = lipgloss.NewStyle().Bold(true).Underline(true).Foreground(colorAmber)
+	styleSelected       = lipgloss.NewStyle().Bold(true).Foreground(colorInk).Background(colorNeon)
+	styleTabActive      = lipgloss.NewStyle().Bold(true).Foreground(colorInk).Background(colorCyan)
+	styleTabInactive    = lipgloss.NewStyle().Foreground(colorMuted)
+	styleButton         = lipgloss.NewStyle().Bold(true).Foreground(colorInk).Background(colorNeon)
+	styleButtonDisabled = lipgloss.NewStyle().Faint(true).Foreground(colorDim)
+	styleStatus         = lipgloss.NewStyle().Foreground(colorAmber)
+	styleInfo           = lipgloss.NewStyle().Foreground(colorCyan)
+	styleHint           = lipgloss.NewStyle().Foreground(colorMuted)
+	styleError          = lipgloss.NewStyle().Bold(true).Foreground(colorRed)
+	styleAccent         = lipgloss.NewStyle().Bold(true).Foreground(colorMagenta)
+)
+
+// actionButton describes one persistent bottom-bar command. Disabled actions
+// stay visible in parentheses so the menu never hides what the screen offers.
+type actionButton struct {
+	Key     string
+	Label   string
+	Enabled bool
+}
+
+// configureTerminalColors chooses an explicit profile because termenv treats
+// CI=true as a non-TTY even when the TUI is running in a real PTY. NO_COLOR is
+// still honored (text markers remain useful without color).
+func configureTerminalColors() {
+	if os.Getenv("NO_COLOR") != "" {
+		lipgloss.SetColorProfile(termenv.Ascii)
+		return
+	}
+	term := strings.ToLower(os.Getenv("TERM"))
+	colorTerm := strings.ToLower(os.Getenv("COLORTERM"))
+	switch {
+	case colorTerm == "truecolor" || colorTerm == "24bit":
+		lipgloss.SetColorProfile(termenv.TrueColor)
+	case strings.Contains(term, "256color"):
+		lipgloss.SetColorProfile(termenv.ANSI256)
+	case strings.Contains(term, "color") || term == "xterm" || term == "linux":
+		lipgloss.SetColorProfile(termenv.ANSI)
+	default:
+		lipgloss.SetColorProfile(termenv.ANSI256)
+	}
+}
 
 type confirmKind int
 
@@ -47,15 +104,17 @@ func newConfirm(kind confirmKind, title string, lines ...string) *confirmState {
 }
 
 func (c *confirmState) render(width int) []string {
-	out := []string{styleTitle.Render(c.title), ""}
+	out := []string{styleAccent.Render("» ") + styleTitle.Render(c.title), ""}
 	for _, line := range c.lines {
 		out = append(out, wrapText(line, width)...)
 	}
 	out = append(out, "")
 	if c.yes {
-		out = append(out, "  No   > Yes    [Enter confirms; n/Esc cancels]")
+		out = append(out, "  "+styleHint.Render("No")+"   "+styleSelected.Render("> Yes")+"    "+
+			styleHint.Render("[Enter confirms; n/Esc cancels]"))
 	} else {
-		out = append(out, "> No     Yes    [Enter cancels; choose Yes or press y to confirm]")
+		out = append(out, styleSelected.Render("> No")+"     "+styleHint.Render("Yes")+"    "+
+			styleHint.Render("[Enter cancels; choose Yes or press y to confirm]"))
 	}
 	return out
 }
@@ -121,25 +180,280 @@ func truncateLine(s string, width int) string {
 	if lipgloss.Width(s) <= width {
 		return s
 	}
-	rs := []rune(stripANSI(s))
-	if len(rs) <= width {
-		return string(rs)
+	plain := stripANSI(s)
+	fit := func(max int) string {
+		var b strings.Builder
+		used := 0
+		for _, r := range plain {
+			rw := lipgloss.Width(string(r))
+			if used+rw > max {
+				break
+			}
+			b.WriteRune(r)
+			used += rw
+		}
+		return b.String()
 	}
 	if width <= 3 {
-		return string(rs[:width])
+		return fit(width)
 	}
-	return string(rs[:width-3]) + "..."
+	return fit(width-3) + "..."
 }
 
 func padRight(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	rs := []rune(stripANSI(s))
-	if len(rs) >= width {
+	w := lipgloss.Width(s)
+	if w >= width {
 		return truncateLine(s, width)
 	}
-	return s + strings.Repeat(" ", width-len(rs))
+	return s + strings.Repeat(" ", width-w)
+}
+
+// padANSI pads to exactly width without stripping ANSI styling from s.
+func padANSI(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	s = truncateLine(s, width)
+	if w := lipgloss.Width(s); w < width {
+		s += strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+func highlightRow(s string, width int) string {
+	return styleSelected.Render(padANSI(truncateLine(s, width), width))
+}
+
+func actionButtonToken(a actionButton) (plain, styled string) {
+	if !a.Enabled {
+		plain = "(" + a.Key + " " + a.Label + ")"
+		return plain, styleButtonDisabled.Render(plain)
+	}
+	plain = "[" + a.Key + " " + a.Label + "]"
+	return plain, styleButton.Render(plain)
+}
+
+func confirmActionButtons() []actionButton {
+	return []actionButton{
+		{Key: "y/Y", Label: "Yes", Enabled: true},
+		{Key: "n/Esc", Label: "No", Enabled: true},
+		{Key: "Left/Right", Label: "Toggle", Enabled: true},
+		{Key: "Enter", Label: "Apply", Enabled: true},
+		{Key: "q", Label: "Quit", Enabled: true},
+	}
+}
+
+func helpActionButtons() []actionButton {
+	return []actionButton{
+		{Key: "?/Esc", Label: "Close", Enabled: true},
+		{Key: "q", Label: "Quit", Enabled: true},
+	}
+}
+
+func renderActionButtons(width int, actions []actionButton) []string {
+	if width <= 0 || len(actions) == 0 {
+		return nil
+	}
+	var lines []string
+	var current strings.Builder
+	currentWidth := 0
+	for _, action := range actions {
+		plain, styled := actionButtonToken(action)
+		if lipgloss.Width(plain) > width {
+			plain = truncateLine(plain, width)
+			styled = styleButtonDisabled.Render(plain)
+			if action.Enabled {
+				styled = styleButton.Render(plain)
+			}
+		}
+		w := lipgloss.Width(plain)
+		if currentWidth > 0 && currentWidth+1+w > width {
+			lines = append(lines, current.String())
+			current.Reset()
+			currentWidth = 0
+		}
+		if currentWidth > 0 {
+			current.WriteByte(' ')
+			currentWidth++
+		}
+		current.WriteString(styled)
+		currentWidth += w
+	}
+	if currentWidth > 0 {
+		lines = append(lines, current.String())
+	}
+	return lines
+}
+
+func frameInnerWidth(width int) int {
+	if width > 4 {
+		return width - 4
+	}
+	if width > 0 {
+		return width
+	}
+	return 76
+}
+
+type framedMenuPlan struct {
+	innerWidth int
+	innerRows  int
+	top        []string
+	status     []string
+	buttons    []string
+	bodyRows   int
+	divider    bool
+}
+
+// planFramedMenu reserves the framed action buttons first. The status lines are
+// trimmed from the oldest/top lines when height is tight, so current errors at
+// the bottom of status remain visible and the action bar is never dropped.
+func planFramedMenu(width, height int, top, status []string, actions []actionButton) framedMenuPlan {
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	plan := framedMenuPlan{innerWidth: frameInnerWidth(width)}
+	if height > 2 {
+		plan.innerRows = height - 2
+	} else {
+		plan.innerRows = 1
+	}
+	plan.buttons = renderActionButtons(plan.innerWidth, actions)
+	if len(plan.buttons) > plan.innerRows {
+		plan.buttons = plan.buttons[len(plan.buttons)-plan.innerRows:]
+	}
+	if plan.innerRows > len(plan.buttons) {
+		plan.divider = true
+	}
+	available := plan.innerRows - len(plan.buttons)
+	if plan.divider {
+		available--
+	}
+	if available < 0 {
+		available = 0
+	}
+	plan.top = top
+	if len(plan.top) > available {
+		plan.top = plan.top[:available]
+	}
+	available -= len(plan.top)
+	plan.status = status
+	if len(plan.status) > available {
+		if available <= 0 {
+			plan.status = nil
+		} else {
+			// Keep the newest/error-bearing lines closest to the action bar.
+			plan.status = plan.status[len(plan.status)-available:]
+		}
+	}
+	available -= len(plan.status)
+	if available < 0 {
+		available = 0
+	}
+	plan.bodyRows = available
+	return plan
+}
+
+func menuBodyRows(width, height int, top, status []string, actions []actionButton) int {
+	return planFramedMenu(width, height, top, status, actions).bodyRows
+}
+
+func topBorderLine(width int, title string) string {
+	if width <= 0 {
+		return ""
+	}
+	if width == 1 {
+		return styleBorder.Render("╔")
+	}
+	inner := width - 2
+	if inner <= 4 {
+		return styleBorder.Render("╔" + strings.Repeat("═", inner) + "╗")
+	}
+	prefix, suffix := "═ ", " "
+	maxTitle := inner - lipgloss.Width(prefix) - lipgloss.Width(suffix)
+	title = sanitize(title)
+	if lipgloss.Width(title) > maxTitle {
+		title = truncateLine(title, maxTitle)
+	}
+	fill := inner - lipgloss.Width(prefix) - lipgloss.Width(title) - lipgloss.Width(suffix)
+	if fill < 0 {
+		fill = 0
+	}
+	return styleBorder.Render("╔"+prefix) +
+		styleTitleBar.Render(title) +
+		styleBorder.Render(suffix+strings.Repeat("═", fill)+"╗")
+}
+
+func bottomBorderLine(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if width == 1 {
+		return styleBorder.Render("╚")
+	}
+	return styleBorder.Render("╚" + strings.Repeat("═", width-2) + "╝")
+}
+
+func dividerBorderLine(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if width == 1 {
+		return styleBorder.Render("╠")
+	}
+	return styleBorder.Render("╠" + strings.Repeat("═", width-2) + "╣")
+}
+
+// composeFramedMenu paints a full-screen ncurses-style panel: framed title,
+// optional tabs, scrolling body, status/error lines, divider, persistent action
+// buttons, and bottom border. The action bar is reserved before body/status
+// layout so it remains visible at every supported terminal size.
+func composeFramedMenu(width, height int, title string, top, body, status []string, actions []actionButton) string {
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	plan := planFramedMenu(width, height, top, status, actions)
+	if len(body) > plan.bodyRows {
+		body = body[:plan.bodyRows]
+	}
+	lines := make([]string, 0, height)
+	lines = append(lines, topBorderLine(width, title))
+	push := func(line string) {
+		content := padANSI(truncateLine(line, plan.innerWidth), plan.innerWidth)
+		lines = append(lines, styleBorder.Render("║ ")+content+styleBorder.Render(" ║"))
+	}
+	for _, line := range plan.top {
+		push(line)
+	}
+	for _, line := range body {
+		push(line)
+	}
+	for i := len(body); i < plan.bodyRows; i++ {
+		push("")
+	}
+	for _, line := range plan.status {
+		push(line)
+	}
+	if plan.divider {
+		lines = append(lines, dividerBorderLine(width))
+	}
+	for _, line := range plan.buttons {
+		push(line)
+	}
+	lines = append(lines, bottomBorderLine(width))
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return clipLines(lines, width, height)
 }
 
 func sanitize(s string) string {
@@ -147,6 +461,23 @@ func sanitize(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\t", " ")
 	return strings.TrimSpace(s)
+}
+
+// wrapPlainLines wraps plain (non-styled) lines to width while leaving styled
+// title lines intact. Used for framed help and form guidance.
+func wrapPlainLines(lines []string, width int) []string {
+	if width <= 0 {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.ContainsRune(line, '\x1b') {
+			out = append(out, line)
+			continue
+		}
+		out = append(out, wrapText(line, width)...)
+	}
+	return out
 }
 
 func wrapText(s string, width int) []string {
@@ -161,16 +492,39 @@ func wrapText(s string, width int) []string {
 			continue
 		}
 		rs := []rune(raw)
-		for len(rs) > width {
-			out = append(out, string(rs[:width]))
-			rs = rs[width:]
+		for len(rs) > 0 {
+			used := 0
+			cut := 0
+			for cut < len(rs) {
+				rw := lipgloss.Width(string(rs[cut]))
+				if cut > 0 && used+rw > width {
+					break
+				}
+				used += rw
+				cut++
+				if used >= width {
+					break
+				}
+			}
+			if cut == 0 {
+				cut = 1
+			}
+			out = append(out, string(rs[:cut]))
+			rs = rs[cut:]
 		}
-		out = append(out, string(rs))
 	}
 	if len(out) == 0 {
 		out = []string{""}
 	}
 	return out
+}
+
+func wrapStyled(text string, width int, style lipgloss.Style) []string {
+	lines := wrapText(text, width)
+	for i := range lines {
+		lines[i] = style.Render(lines[i])
+	}
+	return lines
 }
 
 func clipLines(lines []string, width, height int) string {
@@ -188,45 +542,6 @@ func clipLines(lines []string, width, height int) string {
 		out[i] = truncateLine(line, width)
 	}
 	return strings.Join(out, "\n")
-}
-
-// composeScreen keeps the status/error/footer rows visible while fitting the
-// body into the remaining terminal height.
-func composeScreen(width, height int, top, body, bottom []string) string {
-	if width <= 0 {
-		width = 80
-	}
-	if height <= 0 {
-		height = 24
-	}
-	if len(top) > height {
-		top = top[:height]
-		body = nil
-		bottom = nil
-	}
-	remaining := height - len(top) - len(bottom)
-	if remaining < 0 {
-		// Preserve top and as much of the bottom (errors/footer) as possible.
-		maxBottom := height - len(top)
-		if maxBottom < 1 {
-			maxBottom = 1
-		}
-		if len(bottom) > maxBottom {
-			bottom = bottom[:maxBottom]
-		}
-		remaining = height - len(top) - len(bottom)
-		if remaining < 0 {
-			remaining = 0
-		}
-	}
-	if len(body) > remaining {
-		body = body[:remaining]
-	}
-	lines := make([]string, 0, len(top)+len(body)+len(bottom))
-	lines = append(lines, top...)
-	lines = append(lines, body...)
-	lines = append(lines, bottom...)
-	return clipLines(lines, width, height)
 }
 
 // window returns the [start,end) slice of a list that keeps selected visible.

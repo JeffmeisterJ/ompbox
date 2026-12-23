@@ -34,6 +34,9 @@ class TuiSession:
         self.master, self.slave = pty.openpty()
         self.set_size(cols, rows)
         env = os.environ.copy()
+        # Verify the hacker palette reaches a real PTY unless NO_COLOR is set.
+        env.pop("NO_COLOR", None)
+        env.pop("CI", None)
         env.update(
             TERM="xterm-256color",
             COLORTERM="truecolor",
@@ -87,16 +90,20 @@ class TuiSession:
 
     def wait_for(self, needle, timeout=25.0):
         end = time.time() + timeout
-        seen = ""
         while time.time() < end:
-            seen += self.read_some(0.2)
-            if needle in seen:
-                return seen
+            self.read_some(0.2)
+            # Reconstruct from the full raw stream: reverse-video styling and
+            # Bubble Tea's incremental diff redraws can split ANSI sequences or
+            # token text across reads.
+            text = strip_ansi(self.raw.decode("utf-8", "replace"))
+            if needle in text:
+                return text
             if self.proc.poll() is not None:
                 time.sleep(0.1)
-                seen += self.read_some(0.2)
-                if needle in seen:
-                    return seen
+                self.read_some(0.2)
+                text = strip_ansi(self.raw.decode("utf-8", "replace"))
+                if needle in text:
+                    return text
                 break
         text = strip_ansi(self.raw.decode("utf-8", "replace"))
         raise AssertionError(f"timed out waiting for {needle!r}; tail:\n{text[-3000:]}")
@@ -150,12 +157,20 @@ def main():
         sess = TuiSession(binary, data_root)
         try:
             sess.wait_for("Instance manager")
+            sess.wait_for("[n New]")
+            sess.wait_for("[? Help]")
+            if not any(tag in sess.raw for tag in (b"38;5;", b"48;5;", b"38;2;", b"48;2;")):
+                raise AssertionError("TUI PTY output contains no color escape sequences")
             sess.send("n")
             sess.wait_for("New instance")
+            sess.wait_for("Defaults: 4096 MiB RAM, 2 vCPUs, 20 GiB disk")
+            sess.send("\x15")  # clear suggested default instance name
             sess.send("smoke")
             sess.send("\r")
             sess.wait_for("policy instance=smoke", timeout=20)
             sess.wait_for("vm=stopped")
+            sess.wait_for("[a Add]")
+            sess.wait_for("[? Help]")
 
             for key, label in (("2", "Network"), ("3", "USB"), ("4", "Status"), ("1", "Filesystem")):
                 sess.send(key)
@@ -188,8 +203,10 @@ def main():
             sess.wait_for("No network rules")
             sess.send("a")
             sess.wait_for("Add network allow rule")
+            sess.wait_for("[Ctrl+T Kind]")
             sess.send("example.com")
             sess.send("\t")
+            sess.send("\x15")  # clear default port 443 before typing
             sess.send("443")
             sess.send("\r")
             sess.wait_for("network rule added")
@@ -198,6 +215,7 @@ def main():
                 raise AssertionError("rule unexpectedly reported removed")
             sess.send("d")
             sess.wait_for("Remove network rule")
+            sess.wait_for("[y/Y Yes]")
             body = strip_ansi(sess.raw.decode("utf-8", "replace"))
             if "default" not in body and "No" not in body.splitlines()[-1]:
                 # Confirmation text should make No/toggle visible; at minimum it
@@ -225,6 +243,7 @@ def main():
             # Escape backs out to manager without changing policy.
             sess.send("\x1b")
             sess.wait_for("Instance manager", timeout=15)
+            sess.wait_for("[Enter Open]")
             time.sleep(0.7)
             if "smoke" not in strip_ansi(sess.raw.decode("utf-8", "replace")):
                 raise AssertionError("manager did not list the created instance")

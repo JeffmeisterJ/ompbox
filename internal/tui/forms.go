@@ -43,6 +43,7 @@ func newNewInstanceForm(width int) (*newInstanceForm, tea.Cmd) {
 		vcpus:  newInput(inputWidth, 3),
 		disk:   newInput(inputWidth, 5),
 	}
+	f.name.Placeholder = "sandbox"
 	f.memory.SetValue("4096")
 	f.vcpus.SetValue("2")
 	f.disk.SetValue("20")
@@ -107,7 +108,8 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 		field(2, "vCPUs"),
 		field(3, "Disk GiB"),
 		"",
-		"Name must match [a-z0-9][a-z0-9_-]{0,31}.",
+		"Name must match [a-z0-9][a-z0-9_-]{0,31}; default is the next free sandbox name.",
+		"Defaults: 4096 MiB RAM, 2 vCPUs, 20 GiB disk.",
 		"Guest image: "+paths.GuestImage(dataRoot),
 	)
 	if f.submitting {
@@ -119,7 +121,7 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 			lines = append(lines, line)
 		}
 	}
-	return lines
+	return wrapPlainLines(lines, width)
 }
 
 // ---------------------------------------------------------------------------
@@ -145,6 +147,8 @@ func newShareForm(width int) (*shareForm, tea.Cmd) {
 		name:   newInput(inputWidth, 32),
 		mode:   policy.RO,
 	}
+	f.source.Placeholder = "/absolute/host/directory"
+	f.name.Placeholder = "generated from folder name"
 	return f, f.source.Focus()
 }
 
@@ -287,6 +291,7 @@ func (f *shareForm) render(width int) []string {
 		"",
 		"Host absolute directory only. Guest path is /mnt/omp/<name>.",
 		"Tab in Source completes directories; Tab/Shift+Tab (or Up/Down) moves fields.",
+		"Defaults: read-only, with the name generated from the source directory.",
 	}
 	if f.hint != "" {
 		lines = append(lines, "completion: "+truncateLine(f.hint, width-12))
@@ -295,7 +300,7 @@ func (f *shareForm) render(width int) []string {
 		lines = append(lines, "")
 		lines = append(lines, wrapText("! "+f.err, width)...)
 	}
-	return lines
+	return wrapPlainLines(lines, width)
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +324,18 @@ func newNetworkForm(width int) (*networkForm, tea.Cmd) {
 		ports:  newInput(inputWidth, 512),
 		focus:  1,
 	}
+	f.target.Placeholder = "example.com or *.example.com"
+	f.ports.SetValue("443")
+	f.syncPlaceholder()
 	return f, f.target.Focus()
+}
+
+func (f *networkForm) syncPlaceholder() {
+	if f.isCIDR {
+		f.target.Placeholder = "203.0.113.0/24 or 127.0.0.1/32"
+	} else {
+		f.target.Placeholder = "example.com or *.example.com"
+	}
 }
 
 func (f *networkForm) setWidth(width int) {
@@ -382,12 +398,13 @@ func (f *networkForm) render(width int) []string {
 		examples,
 		"Ports: comma- or space-separated 1-65535 (e.g. 443 or 80,443).",
 		"Tab/Shift+Tab (or Up/Down) moves fields.",
+		"Default port is 443.",
 	}
 	if f.err != "" {
 		lines = append(lines, "")
 		lines = append(lines, wrapText("! "+f.err, width)...)
 	}
-	return lines
+	return wrapPlainLines(lines, width)
 }
 
 // parseNewInstanceValues parses and validates the New form's numeric fields.

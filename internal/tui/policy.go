@@ -15,6 +15,7 @@ import (
 
 // RunPolicy opens one instance's policy screen directly.
 func RunPolicy(dataRoot, runtimeRoot, name string) error {
+	configureTerminalColors()
 	m := newPolicyModel(dataRoot, runtimeRoot, name, false)
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err
@@ -770,6 +771,7 @@ func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+t":
 		f.isCIDR = !f.isCIDR
+		f.syncPlaceholder()
 		return nil
 	case "tab", "down":
 		return f.moveFocus(1)
@@ -781,6 +783,7 @@ func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 		if f.focus == 0 {
 			if isSpaceKey(key) || key == "left" || key == "right" {
 				f.isCIDR = !f.isCIDR
+				f.syncPlaceholder()
 			}
 			return nil
 		}
@@ -1196,40 +1199,41 @@ func (m *policyModel) applyConfirm() tea.Cmd {
 
 func (m *policyModel) view() string {
 	width, height := defaultSize(m.width, m.height)
-	top := m.headerLines(width)
-	bottom := m.bottomLines(width)
-	capacity := height - len(top) - len(bottom)
-	if capacity < 0 {
-		capacity = 0
-	}
+	innerWidth := frameInnerWidth(width)
+	top := m.tabBar()
 	var body []string
 	switch {
 	case m.help:
-		body = policyHelpLines()
+		body = wrapPlainLines(policyHelpLines(), innerWidth)
 	case m.confirm != nil:
-		body = m.confirm.render(width)
+		body = m.confirm.render(innerWidth)
 	case m.fsForm != nil:
-		m.fsForm.setWidth(width)
-		body = m.fsForm.render(width)
+		m.fsForm.setWidth(innerWidth)
+		body = m.fsForm.render(innerWidth)
 	case m.netForm != nil:
-		m.netForm.setWidth(width)
-		body = m.netForm.render(width)
+		m.netForm.setWidth(innerWidth)
+		body = m.netForm.render(innerWidth)
 	default:
+	}
+	status := m.bottomLines(innerWidth)
+	actions := m.actionButtons()
+	if !m.help && m.confirm == nil && m.fsForm == nil && m.netForm == nil {
+		capacity := menuBodyRows(width, height, top, status, actions)
 		switch m.tab {
 		case 0:
-			body = m.filesystemBody(width, capacity)
+			body = m.filesystemBody(innerWidth, capacity)
 		case 1:
-			body = m.networkBody(width, capacity)
+			body = m.networkBody(innerWidth, capacity)
 		case 2:
-			body = m.usbBody(width, capacity)
+			body = m.usbBody(innerWidth, capacity)
 		case 3:
-			body = m.statusBody(width, capacity)
+			body = m.statusBody(innerWidth, capacity)
 		}
 	}
-	return composeScreen(width, height, top, body, bottom)
+	return composeFramedMenu(width, height, m.frameTitle(), top, body, status, actions)
 }
 
-func (m *policyModel) headerLines(width int) []string {
+func (m *policyModel) frameTitle() string {
 	vm := "loading"
 	gen := "-"
 	errs := 0
@@ -1241,87 +1245,143 @@ func (m *policyModel) headerLines(width int) []string {
 		gen = fmt.Sprint(m.snapshot.Generation)
 		errs = snapshotErrorCount(m.snapshot)
 	}
-	title := fmt.Sprintf("policy instance=%s vm=%s gen=%s errors=%d",
+	return fmt.Sprintf("🛰  OMP//SANDBOX :: policy instance=%s vm=%s gen=%s errors=%d",
 		m.name, vm, gen, errs)
-	title = truncateLine(title, width)
-	tabs := []string{"Filesystem", "Network", "USB", "Status"}
+}
+
+func (m *policyModel) tabBar() []string {
+	tabs := []string{"📁 Filesystem", "🌐 Network", "🔌 USB", "📊 Status"}
 	busyByTab := []string{"fs", "net", "usb", "vm"}
 	parts := make([]string, 4)
 	anyBusy := false
 	for i := range 4 {
 		part := fmt.Sprintf("%d %s", i+1, tabs[i])
-		if i == m.tab {
-			part = "[" + part + "]"
-		} else {
-			part = " " + part + " "
-		}
-		if m.busy[busyByTab[i]] {
+		busy := m.busy[busyByTab[i]]
+		if busy {
 			part += "*"
 			anyBusy = true
 		}
-		parts[i] = part
+		if i == m.tab {
+			parts[i] = styleTabActive.Render("[" + part + "]")
+		} else {
+			parts[i] = styleTabInactive.Render(" " + part + " ")
+		}
 	}
 	tabLine := strings.Join(parts, " ")
 	if anyBusy {
-		tabLine += "  (*=request in progress)"
+		tabLine += " " + styleStatus.Render("(*=request in progress)")
 	}
-	return []string{styleTitle.Render(title), tabLine}
+	return []string{tabLine}
 }
 
-func (m *policyModel) footerText() string {
+func (m *policyModel) actionButtons() []actionButton {
 	if m.help {
-		return "? or Esc closes help   q quit"
+		return helpActionButtons()
 	}
 	if m.confirm != nil {
-		return "y confirm   n/Esc cancel   Left/Right/Tab toggle   Enter selects   q quit"
+		return confirmActionButtons()
 	}
 	if m.fsForm != nil {
-		return "Tab completes source / moves fields   Ctrl+T mode   Enter submit   Esc cancel   Ctrl+C quits TUI"
+		return []actionButton{
+			{Key: "Tab", Label: "Next/Complete", Enabled: true},
+			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
+			{Key: "Ctrl+T", Label: "Mode", Enabled: true},
+			{Key: "Enter", Label: "Add", Enabled: true},
+			{Key: "Esc", Label: "Cancel", Enabled: true},
+			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+		}
 	}
 	if m.netForm != nil {
-		return "Ctrl+T Hostname/CIDR   Tab/Shift+Tab field   Enter submit   Esc cancel   Ctrl+C quits TUI"
+		return []actionButton{
+			{Key: "Tab", Label: "Next", Enabled: true},
+			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
+			{Key: "Ctrl+T", Label: "Kind", Enabled: true},
+			{Key: "Enter", Label: "Add", Enabled: true},
+			{Key: "Esc", Label: "Cancel", Enabled: true},
+			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+		}
 	}
-	back := ""
-	if m.fromManager {
-		back = "  Esc back"
-	}
+
+	hasSnap := m.hasSnapshot
+	fsBusy := m.busy["fs"]
+	netBusy := m.busy["net"]
+	usbBusy := m.busy["usb"]
+	vmBusy := m.busy["vm"]
+	var actions []actionButton
 	switch m.tab {
 	case 0:
-		if m.busy["fs"] {
-			return "filesystem request in progress: a/m/d disabled   1-4/Tab tabs  ? help  q quit" + back
+		shares := 0
+		if hasSnap {
+			shares = len(m.snapshot.Policy.Shares)
 		}
-		return "1-4/Tab tabs  a add  m mode  d remove  r refresh  ? help  q quit" + back
+		actions = []actionButton{
+			{Key: "Up/Down", Label: "Select", Enabled: shares > 0},
+			{Key: "a", Label: "Add", Enabled: hasSnap && !fsBusy},
+			{Key: "m", Label: "Mode", Enabled: shares > 0 && !fsBusy},
+			{Key: "d", Label: "Remove", Enabled: shares > 0 && !fsBusy},
+			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
+		}
 	case 1:
-		if m.busy["net"] {
-			return "network request in progress: a/d disabled   1-4/Tab tabs  ? help  q quit" + back
+		rules := 0
+		if hasSnap {
+			rules = len(m.snapshot.Policy.Network)
 		}
-		return "1-4/Tab tabs  a add  d remove  r refresh  ? help  q quit" + back
+		actions = []actionButton{
+			{Key: "Up/Down", Label: "Select", Enabled: rules > 0},
+			{Key: "a", Label: "Add", Enabled: hasSnap && !netBusy},
+			{Key: "d", Label: "Remove", Enabled: rules > 0 && !netBusy},
+			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
+		}
 	case 2:
-		if m.busy["usb"] {
-			return "USB request in progress: Space/r disabled   1-4/Tab tabs  ? help  q quit" + back
+		rows := 0
+		if hasSnap {
+			rows = len(usbRowsFromSnapshot(&m.snapshot))
 		}
-		return "1-4/Tab tabs  Space authorize/revoke  r rescan  ? help  q quit" + back
-	default:
-		if m.busy["vm"] {
-			return "VM request in progress: s/o disabled   1-4/Tab tabs  Up/Down scroll  ? help  q quit" + back
+		actions = []actionButton{
+			{Key: "Up/Down", Label: "Select", Enabled: rows > 0},
+			{Key: "Space", Label: "Authorize/Revoke", Enabled: rows > 0 && !usbBusy},
+			{Key: "r", Label: "Rescan", Enabled: !usbBusy && !m.usbScanInFlight},
 		}
-		return "1-4/Tab tabs  s start/stop  o attach  Up/Down scroll  ? help  q quit" + back
+	case 3:
+		startStop := "Start/Stop VM"
+		if hasSnap {
+			switch m.snapshot.VMState {
+			case protocol.StateRunning:
+				startStop = "Stop VM"
+			case protocol.StateStopped, "":
+				startStop = "Start VM"
+			}
+		}
+		actions = []actionButton{
+			{Key: "Up/Down", Label: "Scroll", Enabled: hasSnap},
+			{Key: "PgUp/PgDn", Label: "Page", Enabled: hasSnap},
+			{Key: "s", Label: startStop, Enabled: hasSnap && !vmBusy},
+			{Key: "o", Label: "Attach", Enabled: hasSnap && !vmBusy},
+			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
+		}
 	}
+	actions = append(actions,
+		actionButton{Key: "Tab/Shift+Tab", Label: "Tabs", Enabled: true},
+		actionButton{Key: "Esc", Label: "Back", Enabled: m.fromManager && !m.anyBusy()},
+		actionButton{Key: "?", Label: "Help", Enabled: true},
+		actionButton{Key: "q", Label: "Quit", Enabled: true},
+	)
+	return actions
 }
 
 func (m *policyModel) bottomLines(width int) []string {
 	var lines []string
 	if m.statusMsg != "" {
-		lines = append(lines, wrapText("status: "+m.statusMsg, width)...)
+		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
 	}
 	if m.actionErr != "" {
-		lines = append(lines, wrapText("ERROR: "+m.actionErr, width)...)
+		lines = append(lines, wrapStyled("✖ ERROR: "+m.actionErr, width, styleError)...)
 	}
 	if m.connErr != "" {
-		lines = append(lines, wrapText("connection: "+m.connErr, width)...)
+		lines = append(lines, wrapStyled("✖ connection: "+m.connErr, width, styleError)...)
 	}
 	if m.hasSnapshot && strings.TrimSpace(m.snapshot.Error) != "" {
-		lines = append(lines, wrapText("supervisor: "+m.snapshot.Error, width)...)
+		lines = append(lines, wrapStyled("✖ supervisor: "+m.snapshot.Error, width, styleError)...)
 	}
 	if m.fsForm == nil && m.netForm == nil && m.confirm == nil && !m.help && m.hasSnapshot {
 		switch m.tab {
@@ -1331,7 +1391,7 @@ func (m *policyModel) bottomLines(width int) []string {
 				idx := clampIndex(m.fsSel, len(shares))
 				s := shares[idx]
 				if item := itemFor(m.snapshot.Items, "filesystem", s.ID, s.Name); item != nil && strings.TrimSpace(item.Error) != "" {
-					lines = append(lines, wrapText(fmt.Sprintf("selected share error (%s): %s", s.Name, item.Error), width)...)
+					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected share error (%s): %s", s.Name, item.Error), width, styleError)...)
 				}
 			}
 		case 1:
@@ -1340,7 +1400,7 @@ func (m *policyModel) bottomLines(width int) []string {
 				idx := clampIndex(m.netSel, len(rules))
 				r := rules[idx]
 				if item := itemFor(m.snapshot.Items, "network", r.ID, ""); item != nil && strings.TrimSpace(item.Error) != "" {
-					lines = append(lines, wrapText(fmt.Sprintf("selected network rule error: %s", item.Error), width)...)
+					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected network rule error: %s", item.Error), width, styleError)...)
 				}
 			}
 		case 2:
@@ -1348,18 +1408,17 @@ func (m *policyModel) bottomLines(width int) []string {
 			if len(rows) > 0 {
 				idx := clampIndex(m.usbSel, len(rows))
 				if strings.TrimSpace(rows[idx].errText) != "" {
-					lines = append(lines, wrapText(fmt.Sprintf("selected USB error: %s", rows[idx].errText), width)...)
+					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected USB error: %s", rows[idx].errText), width, styleError)...)
 				}
 			}
 		}
 	}
-	lines = append(lines, wrapText(m.footerText(), width)...)
 	return lines
 }
 
 func (m *policyModel) filesystemBody(width, capacity int) []string {
 	if !m.hasSnapshot {
-		return []string{"Waiting for policy snapshot ..."}
+		return []string{styleInfo.Render("Waiting for policy snapshot ...")}
 	}
 	shares := m.snapshot.Policy.Shares
 	type fsLine struct {
@@ -1410,7 +1469,7 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 		rows = append(rows, fsLine{content: content, line2: "    actual " + actual})
 	}
 	if len(rows) == 0 {
-		return []string{"No filesystem shares. Press a to add one."}
+		return []string{styleHint.Render("No filesystem shares. Press a to add one.")}
 	}
 	m.fsSel = clampIndex(m.fsSel, len(shares))
 	header := "  " + padRight("NAME", 14) + " " + padRight("MODE", 8) + " " + "STATE"
@@ -1424,7 +1483,7 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 	}
 	start, end := window(len(rows), selectable, rowsCap)
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(rows))
-	out := []string{truncateLine(header, width)}
+	out := []string{styleColumnHeader.Render(padANSI(truncateLine(header, width), width))}
 	for i := start; i < end; i++ {
 		marker := " "
 		if i < len(shares) && i == m.fsSel {
@@ -1432,20 +1491,23 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 		} else if i >= len(shares) {
 			marker = "!"
 		}
-		line1 := marker + " " + rows[i].content
-		out = append(out, truncateLine(line1, width), truncateLine(rows[i].line2, width))
+		line1 := truncateLine(marker+" "+rows[i].content, width)
+		if i < len(shares) && i == m.fsSel {
+			line1 = highlightRow(line1, width)
+		}
+		out = append(out, line1, truncateLine(rows[i].line2, width))
 	}
 	return out
 }
 
 func (m *policyModel) networkBody(width, capacity int) []string {
 	if !m.hasSnapshot {
-		return []string{"Waiting for policy snapshot ..."}
+		return []string{styleInfo.Render("Waiting for policy snapshot ...")}
 	}
 	rules := m.snapshot.Policy.Network
-	lines := []string{fmt.Sprintf("Total active flows: %d", m.snapshot.ActiveFlows)}
+	lines := []string{styleInfo.Render(fmt.Sprintf("Total active flows: %d", m.snapshot.ActiveFlows))}
 	if len(rules) == 0 {
-		lines = append(lines, "No network rules. Press a to add one.")
+		lines = append(lines, styleHint.Render("No network rules. Press a to add one."))
 		return lines
 	}
 	m.netSel = clampIndex(m.netSel, len(rules))
@@ -1457,7 +1519,7 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 	header := "  " + padRight("KIND", 4) + " " + padRight("TARGET", 24) + " " +
 		padRight("PORTS", 16) + " " + padRight("FLOW", 4) + " " + "STATE"
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(rules))
-	lines = append(lines, truncateLine(header, width))
+	lines = append(lines, styleColumnHeader.Render(padANSI(truncateLine(header, width), width)))
 	for i := start; i < end; i++ {
 		r := rules[i]
 		kind := "host"
@@ -1486,7 +1548,11 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 		if strings.TrimSpace(errText) != "" {
 			line += " ! " + sanitize(errText)
 		}
-		lines = append(lines, truncateLine(line, width))
+		line = truncateLine(line, width)
+		if i == m.netSel {
+			line = highlightRow(line, width)
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }
@@ -1513,11 +1579,14 @@ func usbFlags(row usbRow) string {
 
 func (m *policyModel) usbBody(width, capacity int) []string {
 	if !m.hasSnapshot {
-		return []string{"Waiting for policy snapshot ..."}
+		return []string{styleInfo.Render("Waiting for policy snapshot ...")}
 	}
 	rows := usbRowsFromSnapshot(&m.snapshot)
 	if len(rows) == 0 {
-		return []string{"No USB devices discovered and no authorized rules.", "Press r to rescan."}
+		return []string{
+			styleHint.Render("No USB devices discovered and no authorized rules."),
+			styleHint.Render("Press r to rescan."),
+		}
 	}
 	m.usbSel = clampIndex(m.usbSel, len(rows))
 	header := "  " + padRight("PORT", 7) + " " + padRight("ID", 9) + " " +
@@ -1529,7 +1598,7 @@ func (m *policyModel) usbBody(width, capacity int) []string {
 	}
 	start, end := window(len(rows), m.usbSel, rowsCap)
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(rows))
-	lines := []string{truncateLine(header, width)}
+	lines := []string{styleColumnHeader.Render(padANSI(truncateLine(header, width), width))}
 	for i := start; i < end; i++ {
 		row := rows[i]
 		marker := " "
@@ -1560,7 +1629,11 @@ func (m *policyModel) usbBody(width, capacity int) []string {
 		if strings.TrimSpace(row.errText) != "" {
 			extra += "  error=" + sanitize(row.errText)
 		}
-		lines = append(lines, truncateLine(line1, width), truncateLine(extra, width))
+		line1 = truncateLine(line1, width)
+		if i == m.usbSel {
+			line1 = highlightRow(line1, width)
+		}
+		lines = append(lines, line1, truncateLine(extra, width))
 	}
 	return lines
 }
@@ -1658,6 +1731,7 @@ func policyHelpLines() []string {
 		"USB:        Space authorize/revoke, r rescan; table refreshes each second",
 		"  HID/input and mounted-storage authorization always asks confirmation",
 		"Status:     s start/stop (stop confirms), o attach, PgUp/PgDn scroll",
+		"            Ctrl-D during attach returns to TUI; running omp stays alive",
 		"General:    r refresh, ? help, q quit TUI (VM keeps running), Ctrl+C quit",
 		"Esc:        close help/form/confirm; back to manager if opened from it",
 		"Confirmations start at No and are never preselected.",
@@ -1665,5 +1739,6 @@ func policyHelpLines() []string {
 		"other tabs remain navigable and the TUI stays responsive.",
 		"Forms validate locally and reject invalid/duplicate entries before sending.",
 		"Errors stay visible in the status/error lines rather than disappearing.",
+		"The bottom action bar always lists context commands; (key label) means unavailable.",
 	}
 }

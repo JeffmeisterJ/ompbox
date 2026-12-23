@@ -28,6 +28,7 @@ const (
 
 // Run opens the keyboard-driven instance manager.
 func Run(dataRoot, runtimeRoot string) error {
+	configureTerminalColors()
 	m := newManagerModel(dataRoot, runtimeRoot)
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err
@@ -382,6 +383,7 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.startRefresh()
 	case "n":
 		form, cmd := newNewInstanceForm(m.width)
+		form.name.SetValue(m.suggestedInstanceName())
 		m.form = form
 		m.statusMsg = "creating a new instance"
 		return cmd
@@ -588,6 +590,29 @@ func (m *managerModel) handleNewFormKey(msg tea.KeyMsg) tea.Cmd {
 	}
 }
 
+func (m *managerModel) suggestedInstanceName() string {
+	for i := 0; i < 10000; i++ {
+		name := "sandbox"
+		if i > 0 {
+			name = fmt.Sprintf("sandbox-%d", i+1)
+		}
+		if store.InstanceExists(m.dataRoot, name) {
+			continue
+		}
+		exists := false
+		for _, row := range m.rows {
+			if row.spec.Name == name {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			return name
+		}
+	}
+	return "sandbox-new"
+}
+
 func (m *managerModel) submitNewForm() tea.Cmd {
 	f := m.form
 	if f == nil || f.submitting {
@@ -660,72 +685,111 @@ func (m *managerModel) view() string {
 		return m.policy.view()
 	}
 	width, height := defaultSize(m.width, m.height)
-	top := []string{styleTitle.Render("omp-sandbox"), "Instance manager"}
-	footer := ""
+	innerWidth := frameInnerWidth(width)
 	listMode := false
 
 	var body []string
 	switch {
 	case m.help:
-		body = managerHelpLines()
-		footer = "? or Esc closes help   q quit"
+		body = wrapPlainLines(managerHelpLines(), innerWidth)
 	case m.confirm != nil:
-		body = m.confirm.render(width)
-		footer = "y confirm   n/Esc cancel   Left/Right/Tab toggle   Enter confirms Yes / cancels No   q quit"
+		body = m.confirm.render(innerWidth)
 	case m.form != nil:
-		m.form.setWidth(width)
-		body = m.form.render(width, m.dataRoot)
-		footer = "Tab/Shift+Tab or Up/Down field   Enter create   Esc cancel   Ctrl+C quits TUI"
+		m.form.setWidth(innerWidth)
+		body = m.form.render(innerWidth, m.dataRoot)
 	default:
 		listMode = true
-		footer = "Enter policy  o attach  n new  s start/stop  d destroy  r refresh  ? help  q quit"
 	}
 
-	bottom := m.managerBottom(width, listMode, footer)
-	capacity := height - len(top) - len(bottom)
-	if capacity < 0 {
-		capacity = 0
-	}
+	status := m.managerStatusLines(innerWidth, listMode)
+	actions := m.managerActionButtons()
 	if listMode {
-		body = m.managerListBody(width, capacity)
+		capacity := menuBodyRows(width, height, nil, status, actions)
+		body = m.managerListBody(innerWidth, capacity)
 	}
-	return composeScreen(width, height, top, body, bottom)
+	return composeFramedMenu(width, height, "🖥  OMP//SANDBOX :: Instance manager", nil, body, status, actions)
 }
 
-func (m *managerModel) managerBottom(width int, includeSelected bool, footer string) []string {
+func (m *managerModel) managerStatusLines(width int, includeSelected bool) []string {
 	var lines []string
-	if m.statusMsg != "" {
-		lines = append(lines, wrapText("status: "+m.statusMsg, width)...)
-	}
-	if m.actionErr != "" {
-		lines = append(lines, wrapText("ERROR: "+m.actionErr, width)...)
-	}
-	if m.loadErr != "" {
-		lines = append(lines, wrapText("list error: "+m.loadErr, width)...)
-	}
 	if includeSelected {
 		if row, ok := m.selectedRow(); ok {
 			spec := row.spec
-			lines = append(lines, wrapText(fmt.Sprintf("selected %s: %d MiB, %d vCPU, %d GiB, image=%s",
-				spec.Name, spec.MemoryMiB, spec.VCPUs, spec.DiskGiB, spec.BaseImage), width)...)
+			lines = append(lines, wrapStyled(fmt.Sprintf("» selected %s: %d MiB, %d vCPU, %d GiB, image=%s",
+				spec.Name, spec.MemoryMiB, spec.VCPUs, spec.DiskGiB, spec.BaseImage), width, styleInfo)...)
 			if row.rowErr != "" {
-				lines = append(lines, wrapText("! "+row.rowErr, width)...)
+				lines = append(lines, wrapStyled("✖ "+row.rowErr, width, styleError)...)
 			}
 			if row.snap != nil && strings.TrimSpace(row.snap.Error) != "" {
-				lines = append(lines, wrapText("! supervisor: "+row.snap.Error, width)...)
+				lines = append(lines, wrapStyled("✖ supervisor: "+row.snap.Error, width, styleError)...)
 			}
 		}
 	}
-	lines = append(lines, footer)
+	if m.statusMsg != "" {
+		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
+	}
+	if m.loadErr != "" {
+		lines = append(lines, wrapStyled("✖ list error: "+m.loadErr, width, styleError)...)
+	}
+	if m.actionErr != "" {
+		lines = append(lines, wrapStyled("✖ ERROR: "+m.actionErr, width, styleError)...)
+	}
 	return lines
+}
+
+func (m *managerModel) managerActionButtons() []actionButton {
+	if m.help {
+		return helpActionButtons()
+	}
+	if m.confirm != nil {
+		return confirmActionButtons()
+	}
+	if m.form != nil {
+		return []actionButton{
+			{Key: "Tab/Shift+Tab", Label: "Field", Enabled: true},
+			{Key: "Enter", Label: "Create", Enabled: true},
+			{Key: "Esc", Label: "Cancel", Enabled: true},
+			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+		}
+	}
+	row, hasRow := m.selectedRow()
+	state := ""
+	busy := false
+	if hasRow {
+		state = row.state
+		if state == "" {
+			state = protocol.StateStopped
+		}
+		busy = m.busy[row.spec.Name]
+	}
+	canAct := hasRow && !busy
+	canTransition := canAct && state != protocol.StateStarting && state != protocol.StateStopping
+	startStopLabel := "Start/Stop"
+	switch state {
+	case protocol.StateRunning:
+		startStopLabel = "Stop VM"
+	case protocol.StateStopped, "":
+		startStopLabel = "Start VM"
+	}
+	return []actionButton{
+		{Key: "Up/Down", Label: "Select", Enabled: len(m.rows) > 0},
+		{Key: "Enter", Label: "Open", Enabled: canAct},
+		{Key: "o", Label: "Attach", Enabled: canTransition},
+		{Key: "n", Label: "New", Enabled: true},
+		{Key: "s", Label: startStopLabel, Enabled: canTransition},
+		{Key: "d", Label: "Destroy", Enabled: canAct && state == protocol.StateStopped},
+		{Key: "r", Label: "Refresh", Enabled: !m.loading},
+		{Key: "?", Label: "Help", Enabled: true},
+		{Key: "q", Label: "Quit", Enabled: true},
+	}
 }
 
 func (m *managerModel) managerListBody(width, capacity int) []string {
 	if len(m.rows) == 0 {
 		if m.loading {
-			return []string{"Loading instances ..."}
+			return []string{styleInfo.Render("Loading instances ...")}
 		}
-		return []string{"No instances. Press n to create one."}
+		return []string{styleHint.Render("No instances. Press n to create one.")}
 	}
 	header := "  " + padRight("NAME", 32) + " " + padRight("STATE", 12) + " " +
 		padRight("GEN", 4) + " " + padRight("FS", 3) + " " + padRight("NET", 3) + " " +
@@ -735,7 +799,7 @@ func (m *managerModel) managerListBody(width, capacity int) []string {
 		rowsCap = 1
 	}
 	start, end := window(len(m.rows), m.selected, rowsCap)
-	lines := []string{truncateLine(header, width)}
+	lines := []string{styleColumnHeader.Render(padANSI(truncateLine(header, width), width))}
 	for i := start; i < end; i++ {
 		row := m.rows[i]
 		marker := " "
@@ -757,7 +821,11 @@ func (m *managerModel) managerListBody(width, capacity int) []string {
 			len(row.policy.USB),
 			row.errorCount,
 		)
-		lines = append(lines, truncateLine(line, width))
+		line = truncateLine(line, width)
+		if i == m.selected {
+			line = highlightRow(line, width)
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }
@@ -767,7 +835,7 @@ func managerHelpLines() []string {
 		styleTitle.Render("Keyboard help - instance manager"),
 		"",
 		"Enter                    open policy screen for selected instance",
-		"o                        attach (starts VM if needed; runs omp-sandbox attach)",
+		"o                        attach; Ctrl-D detaches to this TUI while omp keeps running",
 		"n                        create a new instance",
 		"s                        start VM, or stop running VM (stop asks confirmation)",
 		"d                        destroy stopped instance (asks confirmation; host shares kept)",
@@ -779,5 +847,6 @@ func managerHelpLines() []string {
 		"Esc                      close help, cancel form, or answer No to confirmation",
 		"",
 		"All confirmations start at No; choose Yes explicitly or press y.",
+		"The bottom action bar always lists context commands; (key label) means unavailable.",
 	}
 }
