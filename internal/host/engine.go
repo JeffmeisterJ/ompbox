@@ -125,14 +125,7 @@ type Engine struct {
 }
 
 func NewEngine(dataRoot, runtimeRoot, name string) *Engine {
-	vf := os.Getenv("OMPBOX_VIRTIOFSD")
-	if vf == "" {
-		if _, err := os.Stat("/usr/libexec/virtiofsd"); err == nil {
-			vf = "/usr/libexec/virtiofsd"
-		} else {
-			vf, _ = exec.LookPath("virtiofsd")
-		}
-	}
+	vf := LocateVirtiofsd()
 	qe := os.Getenv("OMPBOX_QEMU")
 	if qe == "" {
 		qe, _ = exec.LookPath("qemu-system-x86_64")
