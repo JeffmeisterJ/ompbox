@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 const (

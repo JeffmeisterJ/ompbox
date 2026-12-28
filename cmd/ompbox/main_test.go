@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 func TestWorkspaceDir(t *testing.T) {

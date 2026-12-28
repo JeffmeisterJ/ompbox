@@ -185,7 +185,7 @@ func Normalize(p Policy) (Policy, error) {
 // without blocking load or revocation; adding a share checks the source with
 // ValidateNewShareSource.
 // IsCWDSource reports whether source is the special source token "cwd". It
-// resolves to the working directory of the running omp-sandbox supervisor.
+// resolves to the working directory of the running ompbox supervisor.
 func IsCWDSource(source string) bool {
 	return strings.EqualFold(strings.TrimSpace(source), CWDSource)
 }

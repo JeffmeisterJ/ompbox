@@ -39,7 +39,7 @@ func (e ExitStatusError) Error() string {
 }
 
 func ompSessionDir() (string, error) {
-	dir := filepath.Join(os.TempDir(), fmt.Sprintf("omp-sandbox-%d", os.Getuid()))
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("ompbox-%d", os.Getuid()))
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", fmt.Errorf("create omp session dir: %w", err)
 	}
@@ -268,7 +268,7 @@ func RunOMPClient() error {
 func spawnOMPSessionDaemon(dir string) error {
 	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate omp-sandbox: %w", err)
+		return fmt.Errorf("locate ompbox: %w", err)
 	}
 	logPath := filepath.Join(dir, "session.log")
 	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)

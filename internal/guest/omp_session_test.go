@@ -24,13 +24,13 @@ func TestMain(m *testing.M) {
 				if errors.As(err, &ge) {
 					os.Exit(int(ge))
 				}
-				fmt.Fprintln(os.Stderr, "omp-sandbox:", err)
+				fmt.Fprintln(os.Stderr, "ompbox:", err)
 				os.Exit(1)
 			}
 			os.Exit(0)
 		case "__omp-session-daemon":
 			if err := RunOMPSessionDaemon(); err != nil {
-				fmt.Fprintln(os.Stderr, "omp-sandbox:", err)
+				fmt.Fprintln(os.Stderr, "ompbox:", err)
 				os.Exit(1)
 			}
 			os.Exit(0)
@@ -108,7 +108,7 @@ func TestOMPClientCtrlDDetachesLeavingOMPRunning(t *testing.T) {
 		"PATH="+binDir+":"+os.Getenv("PATH"),
 		"TERM=xterm-256color",
 	)
-	sockMod := filepath.Join(tmp, fmt.Sprintf("omp-sandbox-%d", os.Getuid()))
+	sockMod := filepath.Join(tmp, fmt.Sprintf("ompbox-%d", os.Getuid()))
 
 	// First attach: fake omp starts, echoes input, and Ctrl-D detaches.
 	master, slave, err := openPTY()

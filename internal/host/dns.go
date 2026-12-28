@@ -9,7 +9,7 @@ import (
 	"net/netip"
 	"time"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 const (

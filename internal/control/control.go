@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/protocol"
-	"omp-sandbox/internal/store"
+	"ompbox/internal/paths"
+	"ompbox/internal/protocol"
+	"ompbox/internal/store"
 )
 
 // RequestOnce opens a fresh control connection, issues one request, and closes.
@@ -238,9 +238,9 @@ func spawnSupervisor(dataRoot, runtimeRoot, name string, lock *os.File, ctx cont
 	cmd.Stderr = logf
 	cmd.ExtraFiles = []*os.File{lock}
 	cmd.Env = append(os.Environ(),
-		"OMP_SANDBOX_DATA_ROOT="+dataRoot,
-		"OMP_SANDBOX_RUNTIME_ROOT="+runtimeRoot,
-		"OMP_SANDBOX_LOCK_FD=3",
+		"OMPBOX_DATA_ROOT="+dataRoot,
+		"OMPBOX_RUNTIME_ROOT="+runtimeRoot,
+		"OMPBOX_LOCK_FD=3",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -316,7 +316,7 @@ func VerifyLockFD(fd int, expectedPath string) bool {
 }
 
 func LockFD() (int, error) {
-	s := os.Getenv("OMP_SANDBOX_LOCK_FD")
+	s := os.Getenv("OMPBOX_LOCK_FD")
 	if s == "" {
 		return -1, errors.New("missing inherited supervisor lock")
 	}

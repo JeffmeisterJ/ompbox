@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 const DefaultSysfsRoot = "/sys/bus/usb/devices"

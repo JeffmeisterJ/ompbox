@@ -17,14 +17,14 @@ import (
 	"syscall"
 	"time"
 
-	"omp-sandbox/internal/control"
-	"omp-sandbox/internal/guest"
-	"omp-sandbox/internal/host"
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
-	"omp-sandbox/internal/store"
-	"omp-sandbox/internal/tui"
+	"ompbox/internal/control"
+	"ompbox/internal/guest"
+	"ompbox/internal/host"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
+	"ompbox/internal/store"
+	"ompbox/internal/tui"
 )
 
 type exitCodeError int
@@ -41,7 +41,7 @@ func main() {
 		if errors.As(err, &ge) {
 			os.Exit(int(ge))
 		}
-		fmt.Fprintf(os.Stderr, "omp-sandbox: %v\n", err)
+		fmt.Fprintf(os.Stderr, "ompbox: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -66,7 +66,7 @@ func run() error {
 			return connectService(args[1:])
 		case "policy":
 			if len(args) != 2 {
-				return errors.New("usage: omp-sandbox policy NAME")
+				return errors.New("usage: ompbox policy NAME")
 			}
 			return policyCommand(args[1])
 		case "attach":
@@ -82,7 +82,7 @@ func run() error {
 			usage()
 			return nil
 		default:
-			return fmt.Errorf("unknown command %q (run omp-sandbox help)", args[0])
+			return fmt.Errorf("unknown command %q (run ompbox help)", args[0])
 		}
 	}
 	dataRoot := paths.DataRoot()
@@ -94,26 +94,26 @@ func run() error {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `omp-sandbox: live-configurable rootless QEMU sandbox for omp
+	fmt.Fprintln(os.Stderr, `ompbox: live-configurable rootless QEMU sandbox for omp
 
 Usage:
-  omp-sandbox                          open the manager TUI
-  omp-sandbox policy NAME              open the policy TUI for an instance
-  omp-sandbox attach NAME [--workspace SHARE]
-  omp-sandbox exec NAME -- COMMAND...
-  omp-sandbox doctor                   check host prerequisites and guest image
-  omp-sandbox version
+  ompbox                               open the manager TUI
+  ompbox policy NAME                   open the policy TUI for an instance
+  ompbox attach NAME [--workspace SHARE]
+  ompbox exec NAME -- COMMAND...
+  ompbox doctor                        check host prerequisites and guest image
+  ompbox version
 
 The supervisor is on demand and exits when its VM is stopped and the last
 client disconnects. No systemd unit or privileged helper is used on the host.`)
 }
 
 func rootsForSupervisor() (string, string, error) {
-	dataRoot := os.Getenv("OMP_SANDBOX_DATA_ROOT")
+	dataRoot := os.Getenv("OMPBOX_DATA_ROOT")
 	if dataRoot == "" {
 		dataRoot = paths.DataRoot()
 	}
-	runtimeRoot := os.Getenv("OMP_SANDBOX_RUNTIME_ROOT")
+	runtimeRoot := os.Getenv("OMPBOX_RUNTIME_ROOT")
 	if runtimeRoot == "" {
 		var err error
 		runtimeRoot, err = paths.RuntimeRoot()
@@ -126,7 +126,7 @@ func rootsForSupervisor() (string, string, error) {
 
 func supervise(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: omp-sandbox __supervise NAME")
+		return errors.New("usage: ompbox __supervise NAME")
 	}
 	dataRoot, runtimeRoot, err := rootsForSupervisor()
 	if err != nil {
@@ -155,7 +155,7 @@ func policyCommand(name string) error {
 
 func attachCommand(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: omp-sandbox attach NAME [--workspace SHARE]")
+		return errors.New("usage: ompbox attach NAME [--workspace SHARE]")
 	}
 	name := args[0]
 	workspace := ""
@@ -189,7 +189,7 @@ func attachCommand(args []string) error {
 
 func execCommand(args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: omp-sandbox exec NAME -- COMMAND...")
+		return errors.New("usage: ompbox exec NAME -- COMMAND...")
 	}
 	name := args[0]
 	if args[1] != "--" {
@@ -280,7 +280,7 @@ func runSSH(name, dataRoot, runtimeRoot, dir string, interactive bool, argv []st
 	}
 	remote := proxyEnvPrefix + "cd " + dir + " && exec "
 	if interactive {
-		remote += shellQuote("/usr/local/libexec/omp-sandbox") + " __omp-client"
+		remote += shellQuote("/usr/local/libexec/ompbox") + " __omp-client"
 	} else {
 		parts := make([]string, len(argv))
 		for i, a := range argv {
@@ -288,7 +288,7 @@ func runSSH(name, dataRoot, runtimeRoot, dir string, interactive bool, argv []st
 		}
 		remote += strings.Join(parts, " ")
 	}
-	host := "omp-sandbox-" + name
+	host := "ompbox-" + name
 	sshArgs := []string{
 		"-i", key,
 		"-o", "IdentitiesOnly=yes",
@@ -311,8 +311,8 @@ func runSSH(name, dataRoot, runtimeRoot, dir string, interactive bool, argv []st
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Env = append(os.Environ(),
-		"OMP_SANDBOX_DATA_ROOT="+dataRoot,
-		"OMP_SANDBOX_RUNTIME_ROOT="+runtimeRoot,
+		"OMPBOX_DATA_ROOT="+dataRoot,
+		"OMPBOX_RUNTIME_ROOT="+runtimeRoot,
 	)
 	err = cmd.Run()
 	if err != nil {
@@ -327,7 +327,7 @@ func runSSH(name, dataRoot, runtimeRoot, dir string, interactive bool, argv []st
 
 func bridge(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: omp-sandbox __bridge NAME")
+		return errors.New("usage: ompbox __bridge NAME")
 	}
 	dataRoot, runtimeRoot, err := rootsForSupervisor()
 	if err != nil {
@@ -343,7 +343,7 @@ func bridge(args []string) error {
 
 func connectService(args []string) error {
 	if len(args) != 2 {
-		return errors.New("usage: omp-sandbox __connect-service NAME egress|dns")
+		return errors.New("usage: ompbox __connect-service NAME egress|dns")
 	}
 	name, kind := args[0], args[1]
 	if err := store.ValidateInstanceName(name); err != nil {
@@ -418,7 +418,7 @@ func doctorCommand() error {
 	}
 	add("KVM", kvmOK, kvmInfo)
 
-	qemu := os.Getenv("OMP_SANDBOX_QEMU")
+	qemu := os.Getenv("OMPBOX_QEMU")
 	if qemu == "" {
 		qemu, _ = exec.LookPath("qemu-system-x86_64")
 	}
@@ -444,7 +444,7 @@ func doctorCommand() error {
 	}
 	add("QEMU with vhost-user-fs-pci/usb-host/qemu-xhci", qemuOK, qemuInfo)
 
-	vf := os.Getenv("OMP_SANDBOX_VIRTIOFSD")
+	vf := os.Getenv("OMPBOX_VIRTIOFSD")
 	if vf == "" {
 		for _, candidate := range []string{"/usr/libexec/virtiofsd", "/usr/lib/virtiofsd"} {
 			if _, err := os.Stat(candidate); err == nil {

@@ -14,18 +14,18 @@ import (
 	"syscall"
 	"time"
 
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
-	"omp-sandbox/internal/qga"
-	"omp-sandbox/internal/qmp"
-	"omp-sandbox/internal/usb"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
+	"ompbox/internal/qga"
+	"ompbox/internal/qmp"
+	"ompbox/internal/usb"
 )
 
 const (
 	maxShareSlots = 16
 	maxUSBDevices = 8
-	guestBinary   = "/usr/local/libexec/omp-sandbox"
+	guestBinary   = "/usr/local/libexec/ompbox"
 )
 
 type ShareState struct {
@@ -125,7 +125,7 @@ type Engine struct {
 }
 
 func NewEngine(dataRoot, runtimeRoot, name string) *Engine {
-	vf := os.Getenv("OMP_SANDBOX_VIRTIOFSD")
+	vf := os.Getenv("OMPBOX_VIRTIOFSD")
 	if vf == "" {
 		if _, err := os.Stat("/usr/libexec/virtiofsd"); err == nil {
 			vf = "/usr/libexec/virtiofsd"
@@ -133,7 +133,7 @@ func NewEngine(dataRoot, runtimeRoot, name string) *Engine {
 			vf, _ = exec.LookPath("virtiofsd")
 		}
 	}
-	qe := os.Getenv("OMP_SANDBOX_QEMU")
+	qe := os.Getenv("OMPBOX_QEMU")
 	if qe == "" {
 		qe, _ = exec.LookPath("qemu-system-x86_64")
 	}
@@ -242,7 +242,7 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 		"-object", fmt.Sprintf("memory-backend-memfd,id=mem0,size=%dM,share=on", spec.MemoryMiB),
 		"-numa", "node,memdev=mem0",
 		"-nodefaults", "-no-user-config", "-no-reboot", "-display", "none", "-vga", "std",
-		"-name", "omp-sandbox-" + e.name,
+		"-name", "ompbox-" + e.name,
 		"-drive", "file=" + paths.OverlayPath(e.dataRoot, e.name) + ",if=virtio,format=qcow2",
 		"-drive", "file=" + paths.SeedISOPath(e.dataRoot, e.name) + ",media=cdrom,readonly=on,format=raw",
 		"-serial", "file:" + filepath.Join(paths.InstanceDir(e.dataRoot, e.name), "serial.log"),
@@ -259,8 +259,8 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 	}
 	cmd := exec.Command(e.qemu, args...)
 	cmd.Env = append(os.Environ(),
-		"OMP_SANDBOX_DATA_ROOT="+e.dataRoot,
-		"OMP_SANDBOX_RUNTIME_ROOT="+e.runtimeRoot,
+		"OMPBOX_DATA_ROOT="+e.dataRoot,
+		"OMPBOX_RUNTIME_ROOT="+e.runtimeRoot,
 	)
 	cmd.Stdin = devNull
 	cmd.Stdout = logf
@@ -315,7 +315,7 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 	qa := qga.New(paths.QGASocket(e.runtimeRoot, e.name))
 	e.qga = qa
 	bootTimeout := 300 * time.Second
-	if v := os.Getenv("OMP_SANDBOX_BOOT_TIMEOUT"); v != "" {
+	if v := os.Getenv("OMPBOX_BOOT_TIMEOUT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			bootTimeout = time.Duration(n) * time.Second
 		}
@@ -411,7 +411,7 @@ func (e *Engine) waitGuestNetworkReady(ctx context.Context) error {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		code, _, stderr, err := e.qga.Exec(cctx, "/bin/sh", []string{"-c", "test -f /run/omp-sandbox-net.ready"}, 4*time.Second)
+		code, _, stderr, err := e.qga.Exec(cctx, "/bin/sh", []string{"-c", "test -f /run/ompbox-net.ready"}, 4*time.Second)
 		cancel()
 		if err == nil && code == 0 {
 			return nil
@@ -712,7 +712,7 @@ func (e *Engine) AttachUSB(ctx context.Context, d usb.Device) error {
 				uname = u.Username
 			}
 			if errors.Is(err, os.ErrPermission) {
-				return fmt.Errorf("EACCES opening host USB %s as supervisor user %s: %w; install scripts/80-omp-sandbox-host-usb.rules or a uaccess rule for this user", d.DevicePath, uname, err)
+				return fmt.Errorf("EACCES opening host USB %s as supervisor user %s: %w; install scripts/80-ompbox-host-usb.rules or a uaccess rule for this user", d.DevicePath, uname, err)
 			}
 			return fmt.Errorf("cannot open host USB %s as supervisor user %s: %w", d.DevicePath, uname, err)
 		}
@@ -789,7 +789,7 @@ func (e *Engine) Stop(ctx context.Context, p policy.Policy, gen uint64) error {
 		scode, sout, serr, serror := e.qga.Exec(sctx, "/bin/sync", []string{}, 4*time.Second)
 		scancel()
 		if serror != nil || scode != 0 {
-			fmt.Fprintf(os.Stderr, "omp-sandbox supervisor: guest sync before stop failed: code=%d err=%v stdout=%s stderr=%s\n", scode, serror, strings.TrimSpace(string(sout)), strings.TrimSpace(string(serr)))
+			fmt.Fprintf(os.Stderr, "ompbox supervisor: guest sync before stop failed: code=%d err=%v stdout=%s stderr=%s\n", scode, serror, strings.TrimSpace(string(sout)), strings.TrimSpace(string(serr)))
 		}
 	}
 	if e.Running() && e.qmp != nil {

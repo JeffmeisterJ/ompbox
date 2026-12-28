@@ -9,8 +9,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
 )
 
 func newInput(width, limit int) textinput.Model {

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 type testResolverCall struct {

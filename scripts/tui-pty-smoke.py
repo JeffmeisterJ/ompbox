@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated PTY acceptance check for the omp-sandbox TUI.
+"""Automated PTY acceptance check for the ompbox TUI.
 
 This drives the real binary through Bubble Tea in a pseudo-terminal at 80x24:
 new-instance form, policy tabs, invalid form error, add/remove network rule,
@@ -41,11 +41,11 @@ class TuiSession:
             TERM="xterm-256color",
             COLORTERM="truecolor",
             HOME=os.path.dirname(data_root),
-            OMP_SANDBOX_DATA_ROOT=data_root,
-            OMP_SANDBOX_RUNTIME_ROOT=os.path.join(data_root, "runtime"),
-            OMP_SANDBOX_BOOT_TIMEOUT="5",
+            OMPBOX_DATA_ROOT=data_root,
+            OMPBOX_RUNTIME_ROOT=os.path.join(data_root, "runtime"),
+            OMPBOX_BOOT_TIMEOUT="5",
         )
-        os.makedirs(env["OMP_SANDBOX_RUNTIME_ROOT"], mode=0o700, exist_ok=True)
+        os.makedirs(env["OMPBOX_RUNTIME_ROOT"], mode=0o700, exist_ok=True)
         self.proc = subprocess.Popen(
             [binary],
             stdin=self.slave,
@@ -131,17 +131,17 @@ class TuiSession:
 
 
 def main():
-    binary = os.environ.get("OMP_SANDBOX_BIN")
-    tmp = tempfile.mkdtemp(prefix="omp-sandbox-pty-")
+    binary = os.environ.get("OMPBOX_BIN")
+    tmp = tempfile.mkdtemp(prefix="ompbox-pty-")
     data_root = os.path.join(tmp, "data")
     share_dir = os.path.join(tmp, "hostshare")
     os.makedirs(os.path.join(data_root, "images"), mode=0o700)
     os.makedirs(share_dir, mode=0o700)
     try:
         if not binary:
-            binary = os.path.join(tmp, "omp-sandbox")
+            binary = os.path.join(tmp, "ompbox")
             subprocess.run(
-                ["go", "build", "-o", binary, "./cmd/omp-sandbox"],
+                ["go", "build", "-o", binary, "./cmd/ompbox"],
                 cwd=ROOT,
                 check=True,
                 stdout=sys.stderr,

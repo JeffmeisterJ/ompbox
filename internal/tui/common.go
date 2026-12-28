@@ -10,8 +10,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
 )
 
 // Soft Catppuccin-inspired palette. Hex values are converted by lipgloss to
@@ -178,7 +178,7 @@ type attachDoneMsg struct {
 func attachExecCmd(name string) tea.Cmd {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
-		exe = "omp-sandbox"
+		exe = "ompbox"
 	}
 	cmd := exec.Command(exe, "attach", name)
 	cmd.Stdin = os.Stdin

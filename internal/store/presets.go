@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
 )
 
 type presetsFile struct {

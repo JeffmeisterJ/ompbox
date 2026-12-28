@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"omp-sandbox/internal/control"
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
-	"omp-sandbox/internal/store"
-	"omp-sandbox/internal/usb"
+	"ompbox/internal/control"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
+	"ompbox/internal/store"
+	"ompbox/internal/usb"
 )
 
 const maxEvents = 200

@@ -9,9 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
-	"omp-sandbox/internal/store"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
+	"ompbox/internal/store"
 )
 
 func keyRune(r rune) tea.KeyMsg {

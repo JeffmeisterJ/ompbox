@@ -1,0 +1,12 @@
+[Unit]
+Description=ompbox guest network policy and static DNS
+After=ompbox-netproxy.service
+Wants=ompbox-netproxy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/ompbox-net-setup
+
+[Install]
+WantedBy=multi-user.target

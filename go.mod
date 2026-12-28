@@ -1,4 +1,4 @@
-module omp-sandbox
+module ompbox
 
 go 1.24.0
 

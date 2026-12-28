@@ -8,11 +8,11 @@ import (
 	"syscall"
 )
 
-const AppName = "omp-sandbox"
+const AppName = "ompbox"
 
 // DataRoot returns the durable per-user data directory.
 func DataRoot() string {
-	if v := os.Getenv("OMP_SANDBOX_DATA_ROOT"); v != "" && filepath.IsAbs(v) {
+	if v := os.Getenv("OMPBOX_DATA_ROOT"); v != "" && filepath.IsAbs(v) {
 		return filepath.Clean(v)
 	}
 	if v := os.Getenv("XDG_DATA_HOME"); v != "" && filepath.IsAbs(v) {
@@ -31,7 +31,7 @@ func DataRoot() string {
 func RuntimeRoot() (string, error) {
 	uid := os.Geteuid()
 	candidates := make([]string, 0, 4)
-	if v := os.Getenv("OMP_SANDBOX_RUNTIME_ROOT"); v != "" && filepath.IsAbs(v) {
+	if v := os.Getenv("OMPBOX_RUNTIME_ROOT"); v != "" && filepath.IsAbs(v) {
 		candidates = append(candidates, filepath.Clean(v))
 	}
 	if v := os.Getenv("XDG_RUNTIME_DIR"); v != "" && filepath.IsAbs(v) {

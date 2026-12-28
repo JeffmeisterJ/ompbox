@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 type testDNSAnswer struct {

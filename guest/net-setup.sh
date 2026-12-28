@@ -7,7 +7,7 @@ i=0
 while ! getent passwd omp >/dev/null 2>&1; do
     i=$((i + 1))
     if [ "$i" -ge 60 ]; then
-        echo "omp-sandbox-net-setup: user omp not found" >&2
+        echo "ompbox-net-setup: user omp not found" >&2
         exit 1
     fi
     sleep 1
@@ -24,7 +24,7 @@ while [ -z "$iface" ]; do
     [ -n "$iface" ] && break
     i=$((i + 1))
     if [ "$i" -ge 60 ]; then
-        echo "omp-sandbox-net-setup: no global IPv4 interface found" >&2
+        echo "ompbox-net-setup: no global IPv4 interface found" >&2
         exit 1
     fi
     sleep 1
@@ -40,7 +40,7 @@ EOF
 chmod 0644 /etc/resolv.conf
 
 # Make the oneshot service re-runnable without requiring a clean boot.
-rm -f /run/omp-sandbox-net.ready
-nft delete table ip omp_sandbox 2>/dev/null || true
-nft -f /etc/omp-sandbox/net.nft
-touch /run/omp-sandbox-net.ready
+rm -f /run/ompbox-net.ready
+nft delete table ip ompbox 2>/dev/null || true
+nft -f /etc/ompbox/net.nft
+touch /run/ompbox-net.ready

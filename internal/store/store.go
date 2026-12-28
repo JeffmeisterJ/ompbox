@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
 )
 
 var instanceNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -151,7 +151,7 @@ func CreateInstance(root string, p CreateParams) (protocol.InstanceSpec, error) 
 		return protocol.InstanceSpec{}, err
 	}
 	keyPath := filepath.Join(tmpDir, "id_ed25519")
-	cmd := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", keyPath, "-C", "omp-sandbox-"+p.Name)
+	cmd := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", keyPath, "-C", "ompbox-"+p.Name)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return protocol.InstanceSpec{}, fmt.Errorf("ssh-keygen: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -188,8 +188,8 @@ func createSeed(dir, name, pubKeyPath string) error {
 	if _, err := rand.Read(rb[:]); err != nil {
 		return err
 	}
-	instanceID := fmt.Sprintf("omp-sandbox-%s-%s", name, hex.EncodeToString(rb[:8]))
-	meta := fmt.Sprintf("instance-id: %s\nlocal-hostname: omp-sandbox-%s\n", instanceID, name)
+	instanceID := fmt.Sprintf("ompbox-%s-%s", name, hex.EncodeToString(rb[:8]))
+	meta := fmt.Sprintf("instance-id: %s\nlocal-hostname: ompbox-%s\n", instanceID, name)
 	key := strings.TrimSpace(string(pub))
 	userData := fmt.Sprintf(`#cloud-config
 disable_root: true

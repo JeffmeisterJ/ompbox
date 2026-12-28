@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build the omp-sandbox guest image and its manifest.
+# Build the ompbox guest image and its manifest.
 #
 # Output:
-#   ${OMP_SANDBOX_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/omp-sandbox}/images/guest.qcow2
+#   ${OMPBOX_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/ompbox}/images/guest.qcow2
 #   .../images/manifest.json
 #
 # Environment overrides:
-#   OMP_SANDBOX_DATA_ROOT  Absolute data root override (default XDG data path).
+#   OMPBOX_DATA_ROOT  Absolute data root override (default XDG data path).
 #   OMP_BIN                Path to the omp binary (default: `command -v omp`).
 #   BASE_IMAGE_URL         Debian genericcloud qcow2 URL.
 #   SHA512SUMS_URL         URL of the matching SHA512SUMS file.
 #   BASE_IMAGE_SHA512      Expected base image SHA512 (skips SHA512SUMS lookup).
 #   BASE_IMAGE_FILE        Use an already-downloaded base qcow2 instead of downloading.
-#   OMP_SANDBOX_CACHE_DIR  Cache directory for downloaded base images.
+#   OMPBOX_CACHE_DIR  Cache directory for downloaded base images.
 #   BUILD_MEMORY_MIB       Build VM memory (default 2048).
 #   BUILD_VCPUS            Build VM vCPUs (default 2).
 #   BUILD_DISK_GIB         Build VM overlay disk size in GiB (default 20).
@@ -31,16 +31,16 @@ log() {
 }
 
 # Data root, matching internal/paths.DataRoot.
-if [ -n "${OMP_SANDBOX_DATA_ROOT:-}" ]; then
-    case "$OMP_SANDBOX_DATA_ROOT" in
-        /*) DATA_ROOT="$OMP_SANDBOX_DATA_ROOT" ;;
-        *) die "OMP_SANDBOX_DATA_ROOT must be an absolute path" ;;
+if [ -n "${OMPBOX_DATA_ROOT:-}" ]; then
+    case "$OMPBOX_DATA_ROOT" in
+        /*) DATA_ROOT="$OMPBOX_DATA_ROOT" ;;
+        *) die "OMPBOX_DATA_ROOT must be an absolute path" ;;
     esac
 elif [ -n "${XDG_DATA_HOME:-}" ] && [[ "$XDG_DATA_HOME" = /* ]]; then
-    DATA_ROOT="$XDG_DATA_HOME/omp-sandbox"
+    DATA_ROOT="$XDG_DATA_HOME/ompbox"
 else
     [ -n "${HOME:-}" ] || die "HOME is not set"
-    DATA_ROOT="$HOME/.local/share/omp-sandbox"
+    DATA_ROOT="$HOME/.local/share/ompbox"
 fi
 IMAGES_DIR="$DATA_ROOT/images"
 FINAL_IMAGE="$IMAGES_DIR/guest.qcow2"
@@ -69,15 +69,15 @@ fi
 if ! qemu-system-x86_64 -accel help 2>/dev/null | grep -qw kvm; then
     die "qemu-system-x86_64 does not support KVM acceleration"
 fi
-[ -d "$ROOT/cmd/omp-sandbox" ] || die "missing $ROOT/cmd/omp-sandbox (run from a complete repository)"
+[ -d "$ROOT/cmd/ompbox" ] || die "missing $ROOT/cmd/ompbox (run from a complete repository)"
 
 for f in \
     guest/netproxy.service \
     guest/net.nft \
     guest/net-setup.sh \
-    guest/80-omp-sandbox-usb.rules \
+    guest/80-ompbox-usb.rules \
     guest/proxy-env.sh \
-    guest/omp-sandbox-net.service; do
+    guest/ompbox-net.service; do
     [ -f "$ROOT/$f" ] || die "missing repository file: $f"
 done
 
@@ -88,7 +88,7 @@ for pair in "BUILD_MEMORY_MIB=$BUILD_MEMORY_MIB" "BUILD_VCPUS=$BUILD_VCPUS" "BUI
     [[ "${pair#*=}" =~ ^[1-9][0-9]*$ ]] || die "invalid numeric setting ${pair%%=*}=${pair#*=}"
 done
 
-BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/omp-sandbox-build.XXXXXX")"
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ompbox-build.XXXXXX")"
 chmod 0700 "$BUILD_DIR"
 STAGE="$BUILD_DIR/stage"
 QEMU_PID=""
@@ -188,13 +188,13 @@ if [ -n "$BASE_IMAGE_FILE_OVERRIDE" ]; then
     verify_sha512 "$BASE_IMAGE" "$BASE_SHA512"
     MANIFEST_BASE_URL="file://$BASE_IMAGE"
 else
-    if [ -n "${OMP_SANDBOX_CACHE_DIR:-}" ]; then
-        CACHE_DIR="$OMP_SANDBOX_CACHE_DIR"
+    if [ -n "${OMPBOX_CACHE_DIR:-}" ]; then
+        CACHE_DIR="$OMPBOX_CACHE_DIR"
     elif [ -n "${XDG_CACHE_HOME:-}" ] && [[ "$XDG_CACHE_HOME" = /* ]]; then
-        CACHE_DIR="$XDG_CACHE_HOME/omp-sandbox"
+        CACHE_DIR="$XDG_CACHE_HOME/ompbox"
     else
         [ -n "${HOME:-}" ] || die "HOME is not set"
-        CACHE_DIR="$HOME/.cache/omp-sandbox"
+        CACHE_DIR="$HOME/.cache/ompbox"
     fi
     install -d -m 0700 "$CACHE_DIR/images"
     CACHED="$CACHE_DIR/images/${BASE_SHA512}.qcow2"
@@ -216,14 +216,14 @@ else
     MANIFEST_BASE_URL="$BASE_IMAGE_URL"
 fi
 
-log "Building static omp-sandbox binary"
+log "Building static ompbox binary"
 (
     cd "$ROOT"
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false \
-        -o "$BUILD_DIR/omp-sandbox" ./cmd/omp-sandbox
+        -o "$BUILD_DIR/ompbox" ./cmd/ompbox
 )
-[ -x "$BUILD_DIR/omp-sandbox" ] || die "go build did not produce $BUILD_DIR/omp-sandbox"
-SANDBOX_SHA256="$(sha256_of "$BUILD_DIR/omp-sandbox")"
+[ -x "$BUILD_DIR/ompbox" ] || die "go build did not produce $BUILD_DIR/ompbox"
+SANDBOX_SHA256="$(sha256_of "$BUILD_DIR/ompbox")"
 OMP_SHA256="$(sha256_of "$OMP_BIN")"
 
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -233,7 +233,7 @@ QEMU_VERSION="$(qemu-system-x86_64 --version 2>&1 | head -n1 || true)"
 QEMU_IMG_VERSION="$(qemu-img --version 2>&1 | head -n1 || true)"
 MKISOFS_VERSION="$(mkisofs --version 2>&1 | head -n1 || true)"
 SSH_VERSION="$(ssh -V 2>&1 | head -n1 || true)"
-SANDBOX_BUILD_VERSION="$(go version "$BUILD_DIR/omp-sandbox" 2>&1 | awk '{print $2}' | head -n1 || true)"
+SANDBOX_BUILD_VERSION="$(go version "$BUILD_DIR/ompbox" 2>&1 | awk '{print $2}' | head -n1 || true)"
 OMP_VERSION="$(timeout 5 "$OMP_BIN" --version 2>&1 | head -n1 || true)"
 OMP_VERSION="$(printf '%s' "$OMP_VERSION" | tr -d '\r' | cut -c1-200)"
 for var in GO_VERSION QEMU_VERSION QEMU_IMG_VERSION MKISOFS_VERSION SSH_VERSION SANDBOX_BUILD_VERSION OMP_VERSION; do
@@ -283,15 +283,15 @@ PY
 
 # Stage everything copied into the guest.
 mkdir -p "$STAGE/guest"
-install -m 0755 "$BUILD_DIR/omp-sandbox" "$STAGE/omp-sandbox"
+install -m 0755 "$BUILD_DIR/ompbox" "$STAGE/ompbox"
 install -m 0755 "$OMP_BIN" "$STAGE/omp"
 for f in \
     guest/netproxy.service \
     guest/net.nft \
     guest/net-setup.sh \
-    guest/80-omp-sandbox-usb.rules \
+    guest/80-ompbox-usb.rules \
     guest/proxy-env.sh \
-    guest/omp-sandbox-net.service; do
+    guest/ompbox-net.service; do
     install -m 0644 "$ROOT/$f" "$STAGE/guest/$(basename "$f")"
 done
 chmod 0755 "$STAGE/guest/net-setup.sh"
@@ -306,7 +306,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 export APT_LISTCHANGES_FRONTEND=none
-STAGE=/tmp/omp-sandbox-build
+STAGE=/tmp/ompbox-build
 
 apt-get update
 apt-get -o Dpkg::Options::="--force-confdef" \
@@ -336,34 +336,34 @@ if ! id -u netproxy >/dev/null 2>&1; then
 fi
 usermod --shell /usr/sbin/nologin netproxy
 
-install -d -m 0755 /usr/local/libexec /usr/local/bin /etc/omp-sandbox
+install -d -m 0755 /usr/local/libexec /usr/local/bin /etc/ompbox
 install -d -m 0755 /etc/systemd/system /etc/udev/rules.d /etc/profile.d
 install -d -m 0755 /etc/cloud/cloud.cfg.d /etc/ssh/sshd_config.d /etc/default/grub.d /etc/dhcp
 install -d -m 0755 /etc/systemd/system/ssh.service.d
 install -d -m 0755 /etc/modules-load.d
 
-cat > /etc/modules-load.d/omp-sandbox.conf <<'EOF'
+cat > /etc/modules-load.d/ompbox.conf <<'EOF'
 virtiofs
 xhci_pci
 EOF
 
 # Generate per-instance SSH host keys in cloud-init's config stage before sshd
 # starts (the sealed image has no host keys).
-cat > /etc/systemd/system/ssh.service.d/10-omp-sandbox.conf <<'EOF'
+cat > /etc/systemd/system/ssh.service.d/10-ompbox.conf <<'EOF'
 [Unit]
 After=cloud-config.service
 Wants=cloud-config.service
 EOF
 
-install -m 0755 "$STAGE/omp-sandbox" /usr/local/libexec/omp-sandbox
+install -m 0755 "$STAGE/ompbox" /usr/local/libexec/ompbox
 install -m 0755 "$STAGE/omp" /usr/local/bin/omp
-install -m 0755 "$STAGE/guest/net-setup.sh" /usr/local/libexec/omp-sandbox-net-setup
-install -m 0644 "$STAGE/guest/net.nft" /etc/omp-sandbox/net.nft
-install -m 0644 "$STAGE/guest/80-omp-sandbox-usb.rules" /etc/udev/rules.d/80-omp-sandbox-usb.rules
-install -m 0644 "$STAGE/guest/netproxy.service" /etc/systemd/system/omp-sandbox-netproxy.service
-install -m 0644 "$STAGE/guest/omp-sandbox-net.service" /etc/systemd/system/omp-sandbox-net.service
-install -m 0644 "$STAGE/guest/proxy-env.sh" /etc/profile.d/omp-sandbox-proxy.sh
-install -m 0644 "$STAGE/manifest.json" /etc/omp-sandbox/manifest.json
+install -m 0755 "$STAGE/guest/net-setup.sh" /usr/local/libexec/ompbox-net-setup
+install -m 0644 "$STAGE/guest/net.nft" /etc/ompbox/net.nft
+install -m 0644 "$STAGE/guest/80-ompbox-usb.rules" /etc/udev/rules.d/80-ompbox-usb.rules
+install -m 0644 "$STAGE/guest/netproxy.service" /etc/systemd/system/ompbox-netproxy.service
+install -m 0644 "$STAGE/guest/ompbox-net.service" /etc/systemd/system/ompbox-net.service
+install -m 0644 "$STAGE/guest/proxy-env.sh" /etc/profile.d/ompbox-proxy.sh
+install -m 0644 "$STAGE/manifest.json" /etc/ompbox/manifest.json
 
 # Proxy environment for interactive and non-interactive SSH sessions.
 touch /etc/environment
@@ -382,8 +382,8 @@ done
 
 # Cloud-init defaults for instance boots. The per-instance NoCloud seed creates
 # the only login user (omp); no default distribution user is created.
-cat > /etc/cloud/cloud.cfg.d/99-omp-sandbox.cfg <<'EOF'
-# Managed by omp-sandbox image build.
+cat > /etc/cloud/cloud.cfg.d/99-ompbox.cfg <<'EOF'
+# Managed by ompbox image build.
 datasource_list: [NoCloud, None]
 users: []
 disable_root: true
@@ -408,7 +408,7 @@ if systemctl list-unit-files systemd-resolved.service 2>/dev/null | grep -q '^sy
 fi
 
 # IPv4-only guest.
-cat > /etc/default/grub.d/99-omp-sandbox.cfg <<'EOF'
+cat > /etc/default/grub.d/99-ompbox.cfg <<'EOF'
 GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT ipv6.disable=1"
 GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX ipv6.disable=1"
 EOF
@@ -430,15 +430,15 @@ systemctl daemon-reload
 udevadm control --reload-rules 2>/dev/null || true
 systemctl enable ssh.service
 systemctl enable qemu-guest-agent.service
-systemctl enable omp-sandbox-netproxy.service
-systemctl enable omp-sandbox-net.service
+systemctl enable ompbox-netproxy.service
+systemctl enable ompbox-net.service
 INSTALL
 chmod 0755 "$STAGE/install.sh"
 
 cat > "$STAGE/seal.sh" <<'SEAL'
 #!/bin/bash
 set -euo pipefail
-STAGE=/tmp/omp-sandbox-build
+STAGE=/tmp/ompbox-build
 shopt -s nullglob
 
 # Remove build-only SSH access and any default user created by the build boot.
@@ -453,7 +453,7 @@ fi
 rm -f /etc/sudoers.d/90-cloud-init-users
 
 # Harden sshd for instances: key-only login as omp, never root.
-cat > /etc/ssh/sshd_config.d/00-omp-sandbox.conf <<'EOF'
+cat > /etc/ssh/sshd_config.d/00-ompbox.conf <<'EOF'
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -462,7 +462,7 @@ PubkeyAuthentication yes
 AllowUsers omp
 X11Forwarding no
 EOF
-chmod 0644 /etc/ssh/sshd_config.d/00-omp-sandbox.conf
+chmod 0644 /etc/ssh/sshd_config.d/00-ompbox.conf
 sshd -t
 
 # Remove build cloud-init state and logs so each instance starts from its seed.
@@ -493,7 +493,7 @@ systemctl unmask cloud-init-local.service cloud-init.service cloud-config.servic
 systemctl enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service 2>/dev/null || true
 
 sync
-if ! systemd-run --quiet --collect --unit=omp-sandbox-build-poweroff --on-active=3 \
+if ! systemd-run --quiet --collect --unit=ompbox-build-poweroff --on-active=3 \
     /bin/systemctl poweroff 2>/dev/null; then
     setsid sh -c 'sleep 3; systemctl poweroff' </dev/null >/dev/null 2>&1 &
 fi
@@ -502,19 +502,19 @@ chmod 0755 "$STAGE/seal.sh"
 
 # Build VM seed (root SSH with a throwaway key, for provisioning only).
 mkdir -p "$BUILD_DIR/seed"
-ssh-keygen -q -t ed25519 -N '' -f "$BUILD_DIR/id_ed25519" -C omp-sandbox-build
+ssh-keygen -q -t ed25519 -N '' -f "$BUILD_DIR/id_ed25519" -C ompbox-build
 chmod 0600 "$BUILD_DIR/id_ed25519"
 PUBKEY="$(cat "$BUILD_DIR/id_ed25519.pub")"
 RAND_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 
 cat > "$BUILD_DIR/seed/meta-data" <<EOF
-instance-id: omp-sandbox-build-${RAND_ID}
-local-hostname: omp-sandbox-build
+instance-id: ompbox-build-${RAND_ID}
+local-hostname: ompbox-build
 EOF
 
 cat > "$BUILD_DIR/seed/user-data" <<EOF
 #cloud-config
-hostname: omp-sandbox-build
+hostname: ompbox-build
 disable_root: false
 ssh_pwauth: false
 growpart:
@@ -551,7 +551,7 @@ log "Starting build VM (SSH on 127.0.0.1:$SSH_PORT)"
 if ! qemu-system-x86_64 \
     -enable-kvm -machine q35 -cpu host \
     -m "$BUILD_MEMORY_MIB" -smp "$BUILD_VCPUS" \
-    -display none -name omp-sandbox-build \
+    -display none -name ompbox-build \
     -serial "file:$BUILD_DIR/serial.log" \
     -drive "file=$BUILD_DIR/overlay.qcow2,if=virtio,format=qcow2" \
     -drive "file=$BUILD_DIR/seed.iso,media=cdrom,readonly=on,format=raw" \
@@ -607,13 +607,13 @@ done
 
 log "Copying staged files into build VM"
 tar -C "$STAGE" -cf - . | ssh_root \
-    'rm -rf /tmp/omp-sandbox-build && mkdir -p /tmp/omp-sandbox-build && tar -C /tmp/omp-sandbox-build -xf -'
+    'rm -rf /tmp/ompbox-build && mkdir -p /tmp/ompbox-build && tar -C /tmp/ompbox-build -xf -'
 
 log "Installing guest packages and files"
-ssh_root 'bash /tmp/omp-sandbox-build/install.sh'
+ssh_root 'bash /tmp/ompbox-build/install.sh'
 
 log "Sealing guest image"
-ssh_root 'bash /tmp/omp-sandbox-build/seal.sh'
+ssh_root 'bash /tmp/ompbox-build/seal.sh'
 
 log "Waiting for build VM to power off"
 deadline=$((SECONDS + 180))

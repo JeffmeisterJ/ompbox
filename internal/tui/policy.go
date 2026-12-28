@@ -9,9 +9,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"omp-sandbox/internal/control"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
+	"ompbox/internal/control"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
 )
 
 // RunPolicy opens one instance's policy screen directly.

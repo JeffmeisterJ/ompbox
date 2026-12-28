@@ -1,6 +1,6 @@
-# omp-sandbox
+# ompbox
 
-`omp-sandbox` runs one oh-my-pi (`omp`) instance inside one rootless QEMU/KVM VM
+`ompbox` runs one oh-my-pi (`omp`) instance inside one rootless QEMU/KVM VM
 on Linux x86_64. The host sees only directories you explicitly export, USB
 devices you explicitly authorize, and one host-side egress proxy/DNS gateway.
 A host TUI displays and changes filesystem, network, and USB policy while the
@@ -34,16 +34,16 @@ scripts/build-image.sh
 ```
 
 The script verifies the published Debian `SHA512SUMS`, builds a static
-`omp-sandbox` binary (`CGO_ENABLED=0`), copies `omp`, provisions a throwaway
+`ompbox` binary (`CGO_ENABLED=0`), copies `omp`, provisions a throwaway
 build VM, installs the guest files, seals the image, and writes:
 
-- `${OMP_SANDBOX_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/omp-sandbox}/images/guest.qcow2`
+- `${OMPBOX_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/ompbox}/images/guest.qcow2`
 - `.../images/manifest.json`
 
 `manifest.json` records the image path/hash/size, base image URL and verified
 SHA512, `omp` and sandbox SHA256 digests, creation time, and host tool
 versions. A copy with the same schema is installed in the guest at
-`/etc/omp-sandbox/manifest.json` (the final image digest is only known after
+`/etc/ompbox/manifest.json` (the final image digest is only known after
 sealing, so the guest copy leaves the image digest empty and size zero).
 
 The build installs Debian's generic `linux-image-amd64` and removes the cloud
@@ -63,13 +63,13 @@ Environment overrides:
 
 | Variable | Purpose |
 | --- | --- |
-| `OMP_SANDBOX_DATA_ROOT` | Absolute data root override |
+| `OMPBOX_DATA_ROOT` | Absolute data root override |
 | `OMP_BIN` | Path to the `omp` binary (default `command -v omp`) |
 | `BASE_IMAGE_URL` | Debian genericcloud qcow2 URL |
 | `SHA512SUMS_URL` | Matching `SHA512SUMS` URL |
 | `BASE_IMAGE_SHA512` | Expected base SHA512 (skips `SHA512SUMS` lookup) |
 | `BASE_IMAGE_FILE` | Use a local base qcow2 instead of downloading |
-| `OMP_SANDBOX_CACHE_DIR` | Cache directory for downloaded base images |
+| `OMPBOX_CACHE_DIR` | Cache directory for downloaded base images |
 | `BUILD_MEMORY_MIB` / `BUILD_VCPUS` / `BUILD_DISK_GIB` | Build VM sizing |
 
 The build uses a temporary directory removed on exit. No build SSH key is
@@ -78,7 +78,7 @@ left in the image.
 ## Doctor
 
 ```sh
-omp-sandbox doctor
+ompbox doctor
 ```
 
 Checks the host prerequisites (KVM, QEMU, `virtiofsd` capabilities, `mkisofs`,
@@ -89,7 +89,7 @@ OpenSSH) and the guest image/manifest.
 Run with no arguments:
 
 ```sh
-omp-sandbox
+ompbox
 ```
 
 The interface uses a framed, ncurses-style full-screen layout: bordered title
@@ -151,7 +151,7 @@ does not rely on color alone and works at 80x24 with keyboard only.
   (`mounted`, `pending`, `revoking`, or `failed` with error).
 - `a`: add form with a host directory browser for Source instead of a text
   field. The browser starts in the current working directory of
-  `omp-sandbox` when no share path has been added yet in this UI session, and
+  `ompbox` when no share path has been added yet in this UI session, and
   otherwise starts in the last added share directory (or the last existing
   share's source when reopening the screen). It lists directories only and
   treats the current directory as the selected source. `Up`/`Down` (or
@@ -159,7 +159,7 @@ does not rely on color alone and works at 80x24 with keyboard only.
   `Backspace`/`Left` goes to the parent (restoring the previous selection),
   `.` toggles hidden directories, and `r` refreshes. `c` selects the special
   filesystem source `cwd` (press `c` again to return to the browsed directory);
-  `cwd` resolves to the working directory where the `omp-sandbox` supervisor
+  `cwd` resolves to the working directory where the `ompbox` supervisor
   was started, so the same policy follows the directory from which it is
   started. `Tab` uses the selected source and moves to Name; the name is
   generated from the directory basename and remains editable, and the mode
@@ -287,9 +287,9 @@ show as pending until start.
 ## CLI forms
 
 ```sh
-omp-sandbox policy NAME
-omp-sandbox attach NAME [--workspace SHARE]
-omp-sandbox exec NAME -- COMMAND...
+ompbox policy NAME
+ompbox attach NAME [--workspace SHARE]
+ompbox exec NAME -- COMMAND...
 ```
 
 - `policy NAME` opens that instance's policy screen directly.
@@ -312,9 +312,9 @@ omp-sandbox exec NAME -- COMMAND...
 
 Data root:
 
-1. `OMP_SANDBOX_DATA_ROOT` (if absolute)
-2. `$XDG_DATA_HOME/omp-sandbox` (if `XDG_DATA_HOME` is absolute)
-3. `~/.local/share/omp-sandbox`
+1. `OMPBOX_DATA_ROOT` (if absolute)
+2. `$XDG_DATA_HOME/ompbox` (if `XDG_DATA_HOME` is absolute)
+3. `~/.local/share/ompbox`
 
 Each instance directory contains immutable `instance.json`, durable
 `policy.json`, the qcow2 overlay, the per-instance SSH key, known-hosts file,
@@ -324,16 +324,16 @@ and seed ISO. Built images live under `images/` with `guest.qcow2` and
 
 Runtime root fallback order:
 
-1. `OMP_SANDBOX_RUNTIME_ROOT` (if absolute)
-2. `$XDG_RUNTIME_DIR/omp-sandbox`
-3. `/run/user/<uid>/omp-sandbox` (if writable)
-4. `$TMPDIR/omp-sandbox-<uid>`
+1. `OMPBOX_RUNTIME_ROOT` (if absolute)
+2. `$XDG_RUNTIME_DIR/ompbox`
+3. `/run/user/<uid>/ompbox` (if writable)
+4. `$TMPDIR/ompbox-<uid>`
 
 Supervisor behavior:
 
 - A client connects to the instance control socket. If no supervisor is
   running, it acquires the per-instance `flock`, spawns
-  `omp-sandbox __supervise NAME` in a new session detached from the terminal,
+  `ompbox __supervise NAME` in a new session detached from the terminal,
   and waits for the socket. Only the lock holder removes a stale socket.
 - A running VM keeps the supervisor alive with no clients connected.
 - When the VM is stopped and the last control connection closes, the supervisor
@@ -354,12 +354,12 @@ path and supervisor user.
 
 If your session does not already grant access to USB device nodes, an
 administrator can install the sample udev rule in
-`scripts/80-omp-sandbox-host-usb.rules`. It is **never installed
+`scripts/80-ompbox-host-usb.rules`. It is **never installed
 automatically**. Replace `@USER@` with your login name:
 
 ```sh
-sed "s/@USER@/$(id -un)/g" scripts/80-omp-sandbox-host-usb.rules \
-  | sudo tee /etc/udev/rules.d/80-omp-sandbox-host-usb.rules
+sed "s/@USER@/$(id -un)/g" scripts/80-ompbox-host-usb.rules \
+  | sudo tee /etc/udev/rules.d/80-ompbox-host-usb.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=usb --action=add
 sudo udevadm trigger --subsystem-match=tty --action=add

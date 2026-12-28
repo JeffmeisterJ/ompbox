@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 func writeFixture(t *testing.T, path, content string) {

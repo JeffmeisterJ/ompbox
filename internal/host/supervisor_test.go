@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/protocol"
-	"omp-sandbox/internal/store"
-	"omp-sandbox/internal/usb"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
+	"ompbox/internal/protocol"
+	"ompbox/internal/store"
+	"ompbox/internal/usb"
 )
 
 type fakeBackend struct {

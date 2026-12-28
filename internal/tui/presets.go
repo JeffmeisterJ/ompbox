@@ -6,8 +6,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"omp-sandbox/internal/policy"
-	"omp-sandbox/internal/store"
+	"ompbox/internal/policy"
+	"ompbox/internal/store"
 )
 
 // ---------------------------------------------------------------------------

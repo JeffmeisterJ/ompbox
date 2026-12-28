@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/policy"
 )
 
 const (

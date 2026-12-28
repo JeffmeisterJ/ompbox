@@ -1,4 +1,4 @@
-# omp-sandbox guest network policy.
+# ompbox guest network policy.
 #
 # The guest UID "omp" (created per instance by cloud-init with the invoking
 # host user's UID/GID) may only use loopback, the explicit host-side HTTP proxy
@@ -7,9 +7,9 @@
 # services run as the separate "netproxy" user and are not subject to these
 # rules; they are the only guest path to the host egress/DNS endpoints.
 #
-# Loaded by /usr/local/libexec/omp-sandbox-net-setup via `nft -f`.
+# Loaded by /usr/local/libexec/ompbox-net-setup via `nft -f`.
 
-table ip omp_sandbox {
+table ip ompbox {
     chain nat_output {
         type nat hook output priority -100; policy accept;
 

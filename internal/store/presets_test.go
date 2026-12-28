@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"omp-sandbox/internal/paths"
-	"omp-sandbox/internal/policy"
+	"ompbox/internal/paths"
+	"ompbox/internal/policy"
 )
 
 func TestCustomPresetsPersistAndListWithBuiltins(t *testing.T) {
