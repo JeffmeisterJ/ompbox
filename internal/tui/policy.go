@@ -304,6 +304,11 @@ func (m *policyModel) handleMutation(msg policyMutationMsg) tea.Cmd {
 			m.netForm = nil
 		}
 		m.statusMsg = "network rule added"
+	case "updateNetworkRule":
+		if m.netForm != nil {
+			m.netForm = nil
+		}
+		m.statusMsg = "network rule updated"
 	case "removeNetworkRule":
 		m.statusMsg = "network rule removed"
 	case "applyPreset":
@@ -462,6 +467,8 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		case "a":
 			return m.openNetworkForm()
+		case "enter":
+			return m.openEditNetworkForm()
 		case "d":
 			return m.confirmRemoveNetwork()
 		}
@@ -874,6 +881,28 @@ func (m *policyModel) openNetworkForm() tea.Cmd {
 	return cmd
 }
 
+func (m *policyModel) openEditNetworkForm() tea.Cmd {
+	if m.busy["net"] {
+		m.statusMsg = "network request in progress; edit disabled"
+		return nil
+	}
+	if !m.hasSnapshot {
+		m.actionErr = "cannot edit network rule: policy snapshot not loaded yet"
+		m.statusMsg = "edit rule blocked"
+		return nil
+	}
+	rules := m.snapshot.Policy.Network
+	if len(rules) == 0 {
+		m.statusMsg = "no network rule selected"
+		return nil
+	}
+	m.netSel = clampIndex(m.netSel, len(rules))
+	form, cmd := newNetworkEditForm(m.width, rules[m.netSel])
+	m.netForm = form
+	m.statusMsg = "edit network rule"
+	return cmd
+}
+
 func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 	f := m.netForm
 	key := msg.String()
@@ -883,7 +912,7 @@ func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 	switch key {
 	case "esc":
 		m.netForm = nil
-		m.statusMsg = "add network rule cancelled"
+		m.statusMsg = f.verb() + " network rule cancelled"
 		return nil
 	case "ctrl+a":
 		f.toggleAction()
@@ -921,10 +950,12 @@ func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (m *policyModel) setNetFormError(err error) tea.Cmd {
+	verb := "add"
 	if m.netForm != nil {
 		m.netForm.err = err.Error()
+		verb = m.netForm.verb()
 	}
-	m.actionErr = "add network rule: " + err.Error()
+	m.actionErr = verb + " network rule: " + err.Error()
 	m.statusMsg = "validation failed"
 	return nil
 }
@@ -962,6 +993,25 @@ func (m *policyModel) submitNetworkForm() tea.Cmd {
 	norm, err := policy.NormalizeNetworkRule(rule)
 	if err != nil {
 		return m.setNetFormError(err)
+	}
+	if f.editID != "" {
+		if norm.ID == f.editID {
+			m.netForm = nil
+			m.actionErr = ""
+			m.statusMsg = "network rule unchanged"
+			return nil
+		}
+		for _, existing := range m.snapshot.Policy.Network {
+			if existing.ID != f.editID && existing.ID == norm.ID {
+				return m.setNetFormError(errors.New("network rule already exists"))
+			}
+		}
+		label := fmt.Sprintf("edit network %s rule %s", norm.Action, target)
+		m.netForm = nil
+		return m.launchMutation("net", "updateNetworkRule", label,
+			protocol.MethodUpdateNetworkRule,
+			protocol.UpdateNetworkRuleParams{ID: f.editID, Action: norm.Action, Host: norm.Host, CIDR: norm.CIDR, Ports: norm.Ports, PortRanges: norm.PortRanges},
+			false)
 	}
 	for _, existing := range m.snapshot.Policy.Network {
 		if existing.ID == norm.ID {
@@ -1487,12 +1537,16 @@ func (m *policyModel) actionButtons() []actionButton {
 		}
 	}
 	if m.netForm != nil {
+		submit := "Add"
+		if m.netForm.editID != "" {
+			submit = "Edit"
+		}
 		return []actionButton{
 			{Key: "Tab", Label: "Next", Enabled: true},
 			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
 			{Key: "Ctrl+A", Label: "Action", Enabled: true},
 			{Key: "Ctrl+T", Label: "Kind", Enabled: true},
-			{Key: "Enter", Label: "Add", Enabled: true},
+			{Key: "Enter", Label: submit, Enabled: true},
 			{Key: "Esc", Label: "Cancel", Enabled: true},
 			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
 		}
@@ -1534,6 +1588,7 @@ func (m *policyModel) actionButtons() []actionButton {
 		actions = []actionButton{
 			{Key: "Up/Down", Label: "Select", Enabled: rules > 0},
 			{Key: "a", Label: "Add", Enabled: hasSnap && !netBusy},
+			{Key: "Enter", Label: "Edit", Enabled: rules > 0 && !netBusy},
 			{Key: "d", Label: "Remove", Enabled: rules > 0 && !netBusy},
 			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
 		}
@@ -1954,7 +2009,7 @@ func policyHelpLines() []string {
 		"Filesystem: a add, m ro/rw (confirm), d remove (confirm)",
 		"  Add share: Up/Down browse, Enter open dir, Backspace parent, . hidden, c cwd special, Tab use/next",
 		"  Add browser starts in CWD, or in the last added share directory; cwd resolves at supervisor start.",
-		"Network:    a add allow/deny host/network rule (Ctrl+A action, Ctrl+T kind)",
+		"Network:    a add, Enter edit selected (Ctrl+A action, Ctrl+T kind)",
 		"  Ports blank = 0-65535; single ports and ranges (e.g. 80,443,8000-9000) are valid.",
 		"  Precedence: host rules override network rules; deny beats allow within each layer.",
 		"  Unmatched destinations are denied. d removes (confirm; closes affected flows).",

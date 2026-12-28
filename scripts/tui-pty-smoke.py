@@ -215,6 +215,23 @@ def main():
             if "network rule removed" in strip_ansi(sess.raw.decode("utf-8", "replace")):
                 raise AssertionError("rule unexpectedly reported removed")
 
+            # Enter edits the selected rule in the same form, prefilled.
+            sess.send("\r")
+            sess.wait_for("Edit network rule")
+            sess.wait_for("[Enter Edit]")
+            sess.wait_for("[Ctrl+A Action]")
+            sess.wait_for("[Ctrl+T Kind]")
+            sess.send("example.com")
+            body = strip_ansi(sess.raw.decode("utf-8", "replace"))
+            if "example.com" not in body or "443" not in body:
+                raise AssertionError("edit form was not prefilled:\n" + body[-3000:])
+            sess.send("\t")
+            sess.send("\x15")
+            sess.send("80,443")
+            sess.send("\r")
+            sess.wait_for("network rule updated")
+            time.sleep(0.7)
+
             # Add a deny network rule using Ctrl+A (action) and Ctrl+T (kind).
             sess.send("a")
             sess.wait_for("Add network rule")

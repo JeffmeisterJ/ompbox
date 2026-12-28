@@ -240,6 +240,8 @@ does not rely on color alone and works at 80x24 with keyboard only.
 
 - Rows: action (`allow`/`deny`), kind (`host`/`network`), target, ports,
   active-flow count, and state/error.
+- `Enter`: edit the selected rule in the same form, prefilled with its action,
+  kind, target, and ports; `Enter` submits the update and `Escape` cancels.
 - `a`: add form with:
   - **Action**: `Allow` (default) or `Deny`; `Ctrl+A`, or `Space`/`Left`/`Right`
     on the Action field toggles it.

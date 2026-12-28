@@ -449,6 +449,7 @@ type networkForm struct {
 	target    textinput.Model
 	ports     textinput.Model
 	focus     int // 0 action, 1 kind, 2 target, 3 ports
+	editID    string
 	err       string
 }
 
@@ -466,6 +467,30 @@ func newNetworkForm(width int) (*networkForm, tea.Cmd) {
 	f.ports.Placeholder = "0-65535 if blank; e.g. 443, 80,443, 8000-9000"
 	f.syncPlaceholder()
 	return f, f.target.Focus()
+}
+
+func newNetworkEditForm(width int, r policy.NetworkRule) (*networkForm, tea.Cmd) {
+	f, cmd := newNetworkForm(width)
+	f.editID = r.ID
+	if r.Action != "" {
+		f.action = r.Action
+	}
+	f.isNetwork = r.CIDR != ""
+	if f.isNetwork {
+		f.target.SetValue(r.CIDR)
+	} else {
+		f.target.SetValue(r.Host)
+	}
+	f.ports.SetValue(r.PortsString())
+	f.syncPlaceholder()
+	return f, cmd
+}
+
+func (f *networkForm) verb() string {
+	if f.editID != "" {
+		return "edit"
+	}
+	return "add"
 }
 
 func (f *networkForm) toggleAction() {
@@ -533,8 +558,12 @@ func (f *networkForm) render(width int) []string {
 		styleInputText.Render(kind)+"  "+styleHint.Render("(Ctrl+T)"))
 	targetLine := renderFormField(f.focus == 2, "Target", f.target.View())
 	portsLine := renderFormField(f.focus == 3, "Ports", f.ports.View())
+	title := "Add network rule"
+	if f.editID != "" {
+		title = "Edit network rule"
+	}
 	lines := []string{
-		styleTitle.Render("Add network rule"),
+		styleTitle.Render(title),
 		"",
 		actionLine,
 		kindLine,
