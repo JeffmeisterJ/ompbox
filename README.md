@@ -27,6 +27,30 @@ Host:
 The guest image is Debian 13 (trixie) genericcloud amd64. Guest networking is
 IPv4-only and only TCP is proxied; see [Security model and limitations](#security-model-and-limitations).
 
+## Build the host binary
+
+Requires Go 1.24 or newer. From the repository root:
+
+```sh
+go build -o ompbox ./cmd/ompbox
+```
+
+This produces the `./ompbox` host/guest binary. For a static build:
+
+```sh
+CGO_ENABLED=0 go build -o ompbox ./cmd/ompbox
+```
+
+Run it from the repository with `./ompbox`, or install it on your `PATH`:
+
+```sh
+install -d "$HOME/.local/bin"
+install -m 0755 ompbox "$HOME/.local/bin/ompbox"
+```
+
+`scripts/build-image.sh` builds its own static `ompbox` binary for the guest,
+so build the host binary separately when you want to run the CLI or TUI.
+
 ## Build the guest image
 
 ```sh
