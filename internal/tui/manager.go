@@ -85,6 +85,7 @@ type managerModel struct {
 	help        bool
 	policy      *policyModel
 	profiles    *ompProfilesModel
+	manifests   *manifestExportModel
 }
 
 func newManagerModel(dataRoot, runtimeRoot string) *managerModel {
@@ -247,6 +248,19 @@ func (m *managerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.profiles.update(msg)
 		if m.profiles != nil && m.profiles.exitToManager {
 			m.profiles = nil
+			return m, m.startRefresh()
+		}
+		return m, cmd
+	}
+	if m.manifests != nil {
+		if ws, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = ws.Width
+			m.height = ws.Height
+			m.manifests.setSize(m.width, m.height)
+		}
+		cmd := m.manifests.update(msg)
+		if m.manifests != nil && m.manifests.exitToManager {
+			m.manifests = nil
 			return m, m.startRefresh()
 		}
 		return m, cmd
@@ -448,6 +462,12 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.profiles.setSize(m.width, m.height)
 		m.actionErr = ""
 		m.statusMsg = "OMP profiles"
+		return nil
+	case "x":
+		m.manifests = newManifestExportModel(m.dataRoot)
+		m.manifests.setSize(m.width, m.height)
+		m.actionErr = ""
+		m.statusMsg = "export setup manifest"
 		return nil
 	}
 	return nil
@@ -833,6 +853,9 @@ func (m *managerModel) view() string {
 	if m.profiles != nil {
 		return m.profiles.view()
 	}
+	if m.manifests != nil {
+		return m.manifests.view()
+	}
 	width, height := defaultSize(m.width, m.height)
 	innerWidth := frameInnerWidth(width)
 	listMode := false
@@ -956,6 +979,7 @@ func (m *managerModel) managerActionButtons() []actionButton {
 		{Key: "d", Label: "Destroy", Enabled: canAct && state == protocol.StateStopped},
 		{Key: "c", Label: "Save OMP", Enabled: canAct && state == protocol.StateRunning},
 		{Key: "p", Label: "Profiles", Enabled: true},
+		{Key: "x", Label: "Manifest", Enabled: true},
 		{Key: "r", Label: "Refresh", Enabled: !m.loading},
 		{Key: "?", Label: "Help", Enabled: true},
 		{Key: "q", Label: "Quit", Enabled: true},
@@ -1019,6 +1043,7 @@ func managerHelpLines() []string {
 		"d                        destroy stopped instance (asks confirmation; host shares kept)",
 		"c                        save selected running sandbox's OMP config as a TUI profile",
 		"p                        manage OMP profiles (export or delete saved configs)",
+		"x                        export a setup manifest (OMP profile + policy preset) to YAML",
 		"r                        refresh instances and snapshots",
 		"Up/Down or k/j           select instance",
 		"?                        toggle this help",

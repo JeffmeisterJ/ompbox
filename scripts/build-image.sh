@@ -33,6 +33,7 @@ log() {
 usage() {
     cat <<'EOF'
 Usage: scripts/build-image.sh [--omp-config PATH] [--models-config PATH]
+                              [--config-hash SHA256]
 
 Build the ompbox guest image and manifest.
 
@@ -43,6 +44,9 @@ Options:
   --models-config PATH   Copy PATH to the guest as the default OMP model config
                          (/etc/ompbox/omp-models.yml). New sandboxes use it
                          unless an OMP profile is selected in the TUI.
+  --config-hash SHA256   Record SHA256 of the staged OMP config/models content
+                         in manifest.json (omp_config_sha256). Callers use it
+                         to skip rebuilds when the content is unchanged.
   -h, --help             Show this help.
 
 Environment overrides are documented in README.md.
@@ -51,8 +55,18 @@ EOF
 
 OMP_CONFIG=""
 OMP_MODELS_CONFIG=""
+CONFIG_HASH=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --config-hash)
+            [ "$#" -ge 2 ] || die "--config-hash requires a value"
+            CONFIG_HASH="$2"
+            shift 2
+            ;;
+        --config-hash=*)
+            CONFIG_HASH="${1#*=}"
+            shift
+            ;;
         --omp-config)
             [ "$#" -ge 2 ] || die "--omp-config requires a path"
             OMP_CONFIG="$2"
@@ -93,6 +107,10 @@ if [ -n "$OMP_CONFIG" ]; then
 fi
 if [ -n "$OMP_MODELS_CONFIG" ]; then
     OMP_MODELS_CONFIG="$(resolve_input_file --models-config "$OMP_MODELS_CONFIG")"
+fi
+if [ -n "$CONFIG_HASH" ]; then
+    [[ "$CONFIG_HASH" =~ ^[0-9a-fA-F]{64}$ ]] || die "invalid --config-hash: $CONFIG_HASH"
+    CONFIG_HASH="$(printf '%s' "$CONFIG_HASH" | tr 'A-F' 'a-f')"
 fi
 
 # Data root, matching internal/paths.DataRoot.
@@ -310,6 +328,7 @@ done
 write_manifest() {
     local out="$1" image_path="$2" image_sha="$3" image_size="$4"
     python3 - "$out" "$image_path" "$image_sha" "$image_size" \
+        "$CONFIG_HASH" \
         "$MANIFEST_BASE_URL" "$BASE_SHA512" "$OMP_SHA256" "$SANDBOX_SHA256" "$CREATED_AT" \
         "go=$GO_VERSION" \
         "qemu=$QEMU_VERSION" \
@@ -322,10 +341,10 @@ import json
 import sys
 
 out = sys.argv[1]
-(image_path, image_sha, image_size, base_url, base_sha, omp_sha,
- sandbox_sha, created_at) = sys.argv[2:10]
+(image_path, image_sha, image_size, config_hash, base_url, base_sha, omp_sha,
+ sandbox_sha, created_at) = sys.argv[2:11]
 tools = {}
-for item in sys.argv[10:]:
+for item in sys.argv[11:]:
     key, _, value = item.partition("=")
     tools[key] = value
 
@@ -333,6 +352,7 @@ manifest = {
     "image_path": image_path,
     "image_sha256": image_sha,
     "image_size": int(image_size),
+    "omp_config_sha256": config_hash,
     "base_url": base_url,
     "base_sha512": base_sha,
     "omp_sha256": omp_sha,

@@ -55,6 +55,7 @@ so build the host binary separately when you want to run the CLI or TUI.
 
 ```sh
 scripts/build-image.sh [--omp-config PATH] [--models-config PATH]
+                       [--config-hash SHA256]
 ```
 
 `--omp-config PATH` copies a host OMP `config.yml` file into the image at
@@ -65,6 +66,10 @@ image at `/etc/ompbox/omp-models.yml`. Each new sandbox installs them as
 first boot unless a saved OMP profile is selected in the TUI. The sandbox's
 copies remain writable by `omp` and changes are isolated to that sandbox's
 overlay disk.
+
+`--config-hash SHA256` records a content hash of the staged OMP config/models
+in `manifest.json` as `omp_config_sha256`. `ompbox setup` passes it and skips
+the rebuild when the hash matches, so policy-only manifest edits stay cheap.
 
 The script verifies the published Debian `SHA512SUMS`, builds a static
 `ompbox` binary (`CGO_ENABLED=0`), copies `omp`, provisions a throwaway
@@ -157,6 +162,7 @@ Manager keys:
 | `d` | Destroy a stopped instance after confirmation; deletes instance state, never host share directories |
 | `c` | Save the selected running sandbox's current OMP config as a TUI profile |
 | `p` | Open OMP profiles: export or delete saved configs |
+| `x` | Open the setup-manifest export: pick an OMP profile and a custom preset, choose a path, and write a [setup manifest](#setup-manifest) YAML for `ompbox setup` |
 | `r` | Refresh the instance list |
 | `?` | Key help |
 | `q` / `Ctrl+C` | Quit the TUI, leaving any VM and supervisor running |
@@ -355,9 +361,20 @@ show as pending until start.
 ompbox policy NAME
 ompbox attach NAME [--workspace SHARE]
 ompbox exec NAME -- COMMAND...
+ompbox setup [-f|--force] MANIFEST.yaml
 ```
 
 - `policy NAME` opens that instance's policy screen directly.
+- `setup [-f|--force] MANIFEST.yaml` ships a sandbox definition in one file:
+  it builds (or reuses) the guest image with the manifest's OMP `config.yml`
+  and `models.yml`, installs the policy as a custom preset in `presets.json`,
+  and saves the OMP config/models as a profile in `omp-profiles.json`. See
+  [Setup manifest](#setup-manifest) for the schema. The image build is
+  skipped when the manifest's OMP config content hash already matches
+  `images/manifest.json` (`omp_config_sha256`), so editing only the policy is
+  cheap. Existing presets/profiles with the same name are rejected unless
+  `--force` overwrites them. Setup never creates an instance: select the new
+  preset and OMP profile when creating a sandbox in the TUI (`n`).
 - `attach NAME` starts the VM if needed and attaches `omp` over SSH. The SSH
   connection uses the per-instance key, known-hosts file, and a `ProxyCommand`
   over a private Unix socket bridged to an ephemeral `127.0.0.1` QEMU hostfwd
@@ -373,6 +390,40 @@ ompbox exec NAME -- COMMAND...
   recreate instances created from older images to get this behavior.
 - `exec NAME -- COMMAND...` uses the same path without a PTY and propagates the
   command's exit code.
+
+### Setup manifest
+
+```yaml
+omp:
+  name: ghidra                 # OMP profile name; [a-z0-9][a-z0-9_-]{0,31}
+  config: |                    # config.yml content, installed as the image
+    model: qwen4-35b           # default and saved in the OMP profile
+  models: |                    # optional models.yml content
+    providers:
+      local:
+        base_url: http://ghidra.holmes.nl:8000/v1
+policy:
+  name: ghidra                 # custom preset name; built-in names rejected
+  description: Ghidra sandbox  # optional, <= 240 characters
+  shares:                      # optional; same schema as policy.json
+    - name: work
+      source: /home/me/work
+      mode: rw
+  network:
+    - action: allow
+      cidr: 0.0.0.0/0
+      ports: [80, 443, 8000]
+  usb:
+    - vendor: "1234"
+      product: "abcd"
+      port: "1-2"
+```
+
+Unknown top-level or section keys are rejected. The policy section follows the
+same rules as `policy.json` (share names/sources, network actions/ports, USB
+vendor/product); `ompbox setup` validates it through `policy.NormalizePreset`
+before writing anything. Share sources are syntax-checked at setup time and
+must exist when the preset is applied to an instance.
 
 ## Lifecycle, data paths, and supervisor
 
