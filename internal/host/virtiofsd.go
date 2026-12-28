@@ -1,6 +1,7 @@
 package host
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -42,4 +43,25 @@ func LocateVirtiofsd() string {
 		return candidates[0]
 	}
 	return ""
+}
+
+func virtiofsdIDMapArgs(uid, gid int) []string {
+	var args []string
+	if _, err := exec.LookPath("newuidmap"); err == nil {
+		args = append(args, "--uid-map", fmt.Sprintf(":%d:%d:1:", uid, uid))
+	}
+	if _, err := exec.LookPath("newgidmap"); err == nil {
+		args = append(args, "--gid-map", fmt.Sprintf(":%d:%d:1:", gid, gid))
+	}
+	return args
+}
+
+func virtiofsdCommand(path string, args []string) *exec.Cmd {
+	if aaExec, err := exec.LookPath("aa-exec"); err == nil {
+		if exec.Command(aaExec, "-p", "virtiofsd", "--", "/bin/true").Run() == nil {
+			aaArgs := append([]string{"-p", "virtiofsd", "--", path}, args...)
+			return exec.Command(aaExec, aaArgs...)
+		}
+	}
+	return exec.Command(path, args...)
 }
