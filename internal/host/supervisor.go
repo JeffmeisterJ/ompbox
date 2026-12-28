@@ -563,6 +563,27 @@ func (s *Supervisor) handleLocked(method protocol.Method, raw json.RawMessage) (
 		s.addEventLocked("info", "desired network rule added")
 		s.reconcileIfRunningLocked()
 		return protocol.Response{OK: true}, false, nil
+	case protocol.MethodUpdateNetworkRule:
+		var p protocol.UpdateNetworkRuleParams
+		if err := decodeParams(raw, &p); err != nil {
+			return protocol.Response{}, false, err
+		}
+		next, changed, err := policy.UpdateNetworkRule(&s.pol, p.ID, policy.NetworkRule{Action: p.Action, Host: p.Host, CIDR: p.CIDR, Ports: p.Ports, PortRanges: p.PortRanges})
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		if !changed {
+			s.addEventLocked("info", "network rule update ignored (no-op)")
+			return protocol.Response{OK: true}, false, nil
+		}
+		if err := store.SavePolicy(s.dataRoot, s.name, next); err != nil {
+			return protocol.Response{}, false, fmt.Errorf("save policy: %w", err)
+		}
+		s.pol = next
+		s.touchedLocked()
+		s.addEventLocked("info", "desired network rule "+p.ID+" updated")
+		s.reconcileIfRunningLocked()
+		return protocol.Response{OK: true}, false, nil
 	case protocol.MethodRemoveNetRule:
 		var p protocol.RemoveNetworkRuleParams
 		if err := decodeParams(raw, &p); err != nil {

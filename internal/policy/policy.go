@@ -905,6 +905,36 @@ func AddNetworkRule(p *Policy, r NetworkRule) (Policy, bool, error) {
 	return out, true, nil
 }
 
+// UpdateNetworkRule replaces the rule identified by id. It returns changed=false
+// when the normalized rule is identical to the existing rule.
+func UpdateNetworkRule(p *Policy, id string, r NetworkRule) (Policy, bool, error) {
+	nr, err := NormalizeNetworkRule(r)
+	if err != nil {
+		return *p, false, err
+	}
+	idx := -1
+	for i, existing := range p.Network {
+		if existing.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return *p, false, fmt.Errorf("network rule %q not found", id)
+	}
+	if p.Network[idx].semanticKey() == nr.semanticKey() {
+		return *p, false, nil
+	}
+	candidate := p.Clone()
+	candidate.Network[idx] = nr
+	out, err := Normalize(candidate)
+	if err != nil {
+		return *p, false, err
+	}
+	out.Generation = p.Generation + 1
+	return out, true, nil
+}
+
 func RemoveNetworkRule(p *Policy, id string) (Policy, bool, error) {
 	out := p.Clone()
 	found := false

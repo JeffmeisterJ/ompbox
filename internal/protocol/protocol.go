@@ -128,6 +128,15 @@ type RemoveNetworkRuleParams struct {
 	ID string `json:"id"`
 }
 
+type UpdateNetworkRuleParams struct {
+	ID         string               `json:"id"`
+	Action     policy.NetworkAction `json:"action,omitempty"`
+	Host       string               `json:"host,omitempty"`
+	CIDR       string               `json:"cidr,omitempty"`
+	Ports      []int                `json:"ports,omitempty"`
+	PortRanges []policy.PortRange   `json:"port_ranges,omitempty"`
+}
+
 type ApplyPolicyParams struct {
 	Policy policy.Policy `json:"policy"`
 }
@@ -142,18 +151,19 @@ type USBSelector struct {
 type Method string
 
 const (
-	MethodSnapshot       Method = "snapshot"
-	MethodReadOMPConfig  Method = "readOmpConfig"
-	MethodStart          Method = "start"
-	MethodStop           Method = "stop"
-	MethodAddShare       Method = "addShare"
-	MethodRemoveShare    Method = "removeShare"
-	MethodSetShareMode   Method = "setShareMode"
-	MethodAddNetworkRule Method = "addNetworkRule"
-	MethodRemoveNetRule  Method = "removeNetworkRule"
-	MethodApplyPolicy    Method = "applyPolicy"
-	MethodAuthorizeUSB   Method = "authorizeUsb"
-	MethodRevokeUSB      Method = "revokeUsb"
-	MethodScanUSB        Method = "scanUsb"
-	MethodDestroy        Method = "destroy"
+	MethodSnapshot          Method = "snapshot"
+	MethodReadOMPConfig     Method = "readOmpConfig"
+	MethodStart             Method = "start"
+	MethodStop              Method = "stop"
+	MethodAddShare          Method = "addShare"
+	MethodRemoveShare       Method = "removeShare"
+	MethodSetShareMode      Method = "setShareMode"
+	MethodAddNetworkRule    Method = "addNetworkRule"
+	MethodUpdateNetworkRule Method = "updateNetworkRule"
+	MethodRemoveNetRule     Method = "removeNetworkRule"
+	MethodApplyPolicy       Method = "applyPolicy"
+	MethodAuthorizeUSB      Method = "authorizeUsb"
+	MethodRevokeUSB         Method = "revokeUsb"
+	MethodScanUSB           Method = "scanUsb"
+	MethodDestroy           Method = "destroy"
 )
