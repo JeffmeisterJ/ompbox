@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"ompbox/internal/paths"
 	"ompbox/internal/policy"
+	"ompbox/internal/store"
 )
 
 func newInput(width, limit int) textinput.Model {
@@ -54,6 +55,10 @@ type newInstanceForm struct {
 	presets    []policy.Preset
 	presetIdx  int
 	presetsErr string
+
+	ompProfiles    []store.OMPProfile
+	ompProfileIdx  int
+	ompProfilesErr string
 }
 
 func newNewInstanceForm(width int) (*newInstanceForm, tea.Cmd) {
@@ -124,6 +129,37 @@ func (f *newInstanceForm) cyclePreset(delta int) {
 	f.presetIdx = (f.presetIdx + delta + len(f.presets)) % len(f.presets)
 }
 
+func (f *newInstanceForm) setOMPProfiles(profiles []store.OMPProfile, loadErr string) {
+	current := ""
+	if p, ok := f.selectedOMPProfile(); ok {
+		current = p.Name
+	}
+	f.ompProfiles = profiles
+	f.ompProfilesErr = loadErr
+	f.ompProfileIdx = 0
+	if current != "" {
+		for i, p := range profiles {
+			if p.Name == current {
+				f.ompProfileIdx = i + 1
+				return
+			}
+		}
+	}
+}
+
+func (f *newInstanceForm) selectedOMPProfile() (store.OMPProfile, bool) {
+	if f.ompProfileIdx <= 0 || len(f.ompProfiles) == 0 {
+		return store.OMPProfile{}, false
+	}
+	f.ompProfileIdx = clampIndex(f.ompProfileIdx-1, len(f.ompProfiles)) + 1
+	return f.ompProfiles[f.ompProfileIdx-1], true
+}
+
+func (f *newInstanceForm) cycleOMPProfile(delta int) {
+	n := len(f.ompProfiles) + 1
+	f.ompProfileIdx = (f.ompProfileIdx + delta + n) % n
+}
+
 func (f *newInstanceForm) setWidth(width int) {
 	w := width - 16
 	if w < 12 {
@@ -155,7 +191,7 @@ func (f *newInstanceForm) moveFocus(delta int) tea.Cmd {
 	if f.focus < 4 {
 		f.inputAt(f.focus).Blur()
 	}
-	f.focus = (f.focus + delta + 5) % 5
+	f.focus = (f.focus + delta + 6) % 6
 	if f.focus < 4 {
 		return f.inputAt(f.focus).Focus()
 	}
@@ -181,16 +217,27 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 		presetDesc = p.Description
 	}
 	policyValue := styleInputText.Render(presetName) + "  " + styleHint.Render("(Left/Right)")
+	ompName := "(image default)"
+	ompDesc := ""
+	if p, ok := f.selectedOMPProfile(); ok {
+		ompName = p.Name
+		ompDesc = p.Description
+	}
+	ompValue := styleInputText.Render(ompName) + "  " + styleHint.Render("(Left/Right)")
 	lines = append(lines,
 		renderFormField(f.focus == 0, "Name", f.name.View()),
 		renderFormField(f.focus == 1, "Memory MiB", f.memory.View()),
 		renderFormField(f.focus == 2, "vCPUs", f.vcpus.View()),
 		renderFormField(f.focus == 3, "Disk GiB", f.disk.View()),
 		renderFormField(f.focus == 4, "Policy", policyValue),
+		renderFormField(f.focus == 5, "OMP Config", ompValue),
 		"",
 	)
 	if presetDesc != "" {
 		lines = append(lines, wrapStyled("  "+presetDesc, width, styleHint)...)
+	}
+	if ompDesc != "" {
+		lines = append(lines, wrapStyled("  OMP profile: "+ompDesc, width, styleHint)...)
 	}
 	lines = appendHintLines(lines, width,
 		"Name must match [a-z0-9][a-z0-9_-]{0,31}; default is the next free sandbox name.",
@@ -199,6 +246,9 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 	)
 	if f.presetsErr != "" {
 		lines = append(lines, wrapStyled("! presets: "+f.presetsErr, width, styleError)...)
+	}
+	if f.ompProfilesErr != "" {
+		lines = append(lines, wrapStyled("! OMP profiles: "+f.ompProfilesErr, width, styleError)...)
 	}
 	if f.submitting {
 		lines = append(lines, "", styleStatus.Render("Creating instance ..."))

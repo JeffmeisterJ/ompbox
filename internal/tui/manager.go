@@ -70,19 +70,21 @@ type managerModel struct {
 	width       int
 	height      int
 
-	rows       []managerRow
-	selected   int
-	loadSeq    int
-	appliedSeq int
-	loading    bool
-	loadErr    string
-	actionErr  string
-	statusMsg  string
-	busy       map[string]bool
-	form       *newInstanceForm
-	confirm    *confirmState
-	help       bool
-	policy     *policyModel
+	rows        []managerRow
+	selected    int
+	loadSeq     int
+	appliedSeq  int
+	loading     bool
+	loadErr     string
+	actionErr   string
+	statusMsg   string
+	busy        map[string]bool
+	form        *newInstanceForm
+	profileForm *ompProfileForm
+	confirm     *confirmState
+	help        bool
+	policy      *policyModel
+	profiles    *ompProfilesModel
 }
 
 func newManagerModel(dataRoot, runtimeRoot string) *managerModel {
@@ -236,6 +238,19 @@ func (m *managerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
+	if m.profiles != nil {
+		if ws, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = ws.Width
+			m.height = ws.Height
+			m.profiles.setSize(m.width, m.height)
+		}
+		cmd := m.profiles.update(msg)
+		if m.profiles != nil && m.profiles.exitToManager {
+			m.profiles = nil
+			return m, m.startRefresh()
+		}
+		return m, cmd
+	}
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -281,6 +296,14 @@ func (m *managerModel) handleManagerResult(msg managerResultMsg) tea.Cmd {
 		return nil
 	}
 	m.actionErr = ""
+	if msg.tag == "readOMPConfig" {
+		profiles, _ := store.LoadOMPProfiles(m.dataRoot)
+		suggested := suggestedOMPProfileName(msg.name, profiles)
+		form, cmd := newOMPProfileForm(m.width, suggested, msg.name, msg.resp.OMPConfig, msg.resp.OMPModels)
+		m.profileForm = form
+		m.statusMsg = "save sandbox OMP config as profile"
+		return cmd
+	}
 	switch msg.tag {
 	case "start":
 		m.statusMsg = "started " + msg.name
@@ -350,6 +373,9 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.form != nil {
 		return m.handleNewFormKey(msg)
 	}
+	if m.profileForm != nil {
+		return m.handleOMPProfileFormKey(msg)
+	}
 	if m.confirm != nil {
 		return m.handleConfirmKey(msg)
 	}
@@ -388,6 +414,12 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 			form.presetsErr = err.Error()
 		}
 		form.setPresets(presets)
+		ompProfiles, ompErr := store.LoadOMPProfiles(m.dataRoot)
+		ompErrText := ""
+		if ompErr != nil {
+			ompErrText = ompErr.Error()
+		}
+		form.setOMPProfiles(ompProfiles, ompErrText)
 		form.name.SetValue(m.suggestedInstanceName())
 		m.form = form
 		m.statusMsg = "creating a new instance"
@@ -409,7 +441,86 @@ func (m *managerModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.startOrStopVM()
 	case "d":
 		return m.confirmDestroy()
+	case "c":
+		return m.readSelectedOMPConfig()
+	case "p":
+		m.profiles = newOMPProfilesModel(m.dataRoot)
+		m.profiles.setSize(m.width, m.height)
+		m.actionErr = ""
+		m.statusMsg = "OMP profiles"
+		return nil
 	}
+	return nil
+}
+
+func (m *managerModel) readSelectedOMPConfig() tea.Cmd {
+	row, ok := m.selectedRow()
+	if !ok {
+		return nil
+	}
+	name := row.spec.Name
+	if m.busy[name] {
+		m.statusMsg = "action in progress for " + name + "; wait for it to finish"
+		return nil
+	}
+	if row.state != protocol.StateRunning {
+		m.actionErr = fmt.Sprintf("cannot save OMP config from %q: VM must be running (state: %s)", name, row.state)
+		m.statusMsg = "save OMP config blocked"
+		return nil
+	}
+	return m.beginManagerAction(name, "readOMPConfig", "read OMP config "+name,
+		protocol.MethodReadOMPConfig, nil, mutationTimeout, false)
+}
+
+func (m *managerModel) handleOMPProfileFormKey(msg tea.KeyMsg) tea.Cmd {
+	f := m.profileForm
+	if f == nil {
+		return nil
+	}
+	switch msg.String() {
+	case "esc":
+		m.profileForm = nil
+		m.statusMsg = "save OMP profile cancelled"
+		return nil
+	case "tab":
+		return f.moveFocus(1)
+	case "shift+tab":
+		return f.moveFocus(-1)
+	case "enter":
+		return m.submitOMPProfileForm()
+	default:
+		return f.updateFocused(msg)
+	}
+}
+
+func (m *managerModel) submitOMPProfileForm() tea.Cmd {
+	f := m.profileForm
+	if f == nil {
+		return nil
+	}
+	f.err = ""
+	profile, err := store.NormalizeOMPProfile(store.OMPProfile{
+		Name:           f.name.Value(),
+		Description:    f.description.Value(),
+		Config:         f.config,
+		ModelsConfig:   f.models,
+		SourceInstance: f.sourceInstance,
+	})
+	if err != nil {
+		f.err = err.Error()
+		m.actionErr = "save OMP profile: " + err.Error()
+		m.statusMsg = "OMP profile validation failed"
+		return nil
+	}
+	if _, err := store.SaveOMPProfile(m.dataRoot, profile); err != nil {
+		f.err = err.Error()
+		m.actionErr = "save OMP profile: " + err.Error()
+		m.statusMsg = "OMP profile save failed"
+		return nil
+	}
+	m.profileForm = nil
+	m.actionErr = ""
+	m.statusMsg = "OMP profile saved: " + profile.Name
 	return nil
 }
 
@@ -593,10 +704,18 @@ func (m *managerModel) handleNewFormKey(msg tea.KeyMsg) tea.Cmd {
 			f.cyclePreset(-1)
 			return nil
 		}
+		if f.focus == 5 {
+			f.cycleOMPProfile(-1)
+			return nil
+		}
 		return f.updateFocused(msg)
 	case "right":
 		if f.focus == 4 {
 			f.cyclePreset(1)
+			return nil
+		}
+		if f.focus == 5 {
+			f.cycleOMPProfile(1)
 			return nil
 		}
 		return f.updateFocused(msg)
@@ -683,13 +802,18 @@ func (m *managerModel) submitNewForm() tea.Cmd {
 	f.err = ""
 	m.actionErr = ""
 	m.statusMsg = "creating instance " + name + " ..."
+	ompProfile := ""
+	if profile, ok := f.selectedOMPProfile(); ok {
+		ompProfile = profile.Name
+	}
 	params := store.CreateParams{
-		Name:      name,
-		MemoryMiB: mem,
-		VCPUs:     vcpus,
-		DiskGiB:   disk,
-		BaseImage: image,
-		Policy:    initialPolicy,
+		Name:             name,
+		MemoryMiB:        mem,
+		VCPUs:            vcpus,
+		DiskGiB:          disk,
+		BaseImage:        image,
+		OMPConfigProfile: ompProfile,
+		Policy:           initialPolicy,
 	}
 	dataRoot := m.dataRoot
 	return func() tea.Msg {
@@ -706,6 +830,9 @@ func (m *managerModel) view() string {
 	if m.policy != nil {
 		return m.policy.view()
 	}
+	if m.profiles != nil {
+		return m.profiles.view()
+	}
 	width, height := defaultSize(m.width, m.height)
 	innerWidth := frameInnerWidth(width)
 	listMode := false
@@ -719,6 +846,9 @@ func (m *managerModel) view() string {
 	case m.form != nil:
 		m.form.setWidth(innerWidth)
 		body = m.form.render(innerWidth, m.dataRoot)
+	case m.profileForm != nil:
+		m.profileForm.setWidth(innerWidth)
+		body = m.profileForm.render(innerWidth)
 	default:
 		listMode = true
 	}
@@ -741,8 +871,12 @@ func (m *managerModel) managerStatusLines(width int, includeSelected bool) []str
 	if includeSelected {
 		if row, ok := m.selectedRow(); ok {
 			spec := row.spec
-			lines = append(lines, wrapStyled(fmt.Sprintf("» selected %s: %d MiB, %d vCPU, %d GiB, image=%s",
-				spec.Name, spec.MemoryMiB, spec.VCPUs, spec.DiskGiB, spec.BaseImage), width, styleInfo)...)
+			ompConfig := spec.OMPConfigProfile
+			if ompConfig == "" {
+				ompConfig = "image-default"
+			}
+			lines = append(lines, wrapStyled(fmt.Sprintf("» selected %s: %d MiB, %d vCPU, %d GiB, image=%s, omp-config=%s",
+				spec.Name, spec.MemoryMiB, spec.VCPUs, spec.DiskGiB, spec.BaseImage, ompConfig), width, styleInfo)...)
 			if row.rowErr != "" {
 				lines = append(lines, wrapStyled("✖ "+row.rowErr, width, styleError)...)
 			}
@@ -771,10 +905,25 @@ func (m *managerModel) managerActionButtons() []actionButton {
 		return confirmActionButtons()
 	}
 	if m.form != nil {
+		cycleLabel := "Preset"
+		cycleEnabled := m.form.focus == 4 && len(m.form.presets) > 1
+		if m.form.focus == 5 {
+			cycleLabel = "Profile"
+			cycleEnabled = len(m.form.ompProfiles)+1 > 1
+		}
 		return []actionButton{
 			{Key: "Tab/Shift+Tab", Label: "Field", Enabled: true},
-			{Key: "Left/Right", Label: "Preset", Enabled: m.form.focus == 4 && len(m.form.presets) > 1},
+			{Key: "Left/Right", Label: cycleLabel, Enabled: cycleEnabled},
 			{Key: "Enter", Label: "Create", Enabled: true},
+			{Key: "Esc", Label: "Cancel", Enabled: true},
+			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+		}
+	}
+	if m.profileForm != nil {
+		return []actionButton{
+			{Key: "Tab", Label: "Next", Enabled: true},
+			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
+			{Key: "Enter", Label: "Save Profile", Enabled: true},
 			{Key: "Esc", Label: "Cancel", Enabled: true},
 			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
 		}
@@ -805,6 +954,8 @@ func (m *managerModel) managerActionButtons() []actionButton {
 		{Key: "n", Label: "New", Enabled: true},
 		{Key: "s", Label: startStopLabel, Enabled: canTransition},
 		{Key: "d", Label: "Destroy", Enabled: canAct && state == protocol.StateStopped},
+		{Key: "c", Label: "Save OMP", Enabled: canAct && state == protocol.StateRunning},
+		{Key: "p", Label: "Profiles", Enabled: true},
 		{Key: "r", Label: "Refresh", Enabled: !m.loading},
 		{Key: "?", Label: "Help", Enabled: true},
 		{Key: "q", Label: "Quit", Enabled: true},
@@ -863,9 +1014,11 @@ func managerHelpLines() []string {
 		"",
 		"Enter                    enter selected VM (starts it if needed; Ctrl-D detaches while omp keeps running)",
 		"e                        edit live policy for selected instance",
-		"n                        create a new instance (choose policy preset with Left/Right on Policy)",
+		"n                        create a new instance (choose Policy preset and OMP Config profile with Left/Right)",
 		"s                        start VM, or stop running VM (stop asks confirmation)",
 		"d                        destroy stopped instance (asks confirmation; host shares kept)",
+		"c                        save selected running sandbox's OMP config as a TUI profile",
+		"p                        manage OMP profiles (export or delete saved configs)",
 		"r                        refresh instances and snapshots",
 		"Up/Down or k/j           select instance",
 		"?                        toggle this help",
@@ -876,5 +1029,6 @@ func managerHelpLines() []string {
 		"All confirmations start at No; choose Yes explicitly or press y.",
 		"The bottom action bar always lists context commands; (key label) means unavailable.",
 		"Policy presets are chosen at creation and applied live from the Presets tab.",
+		"OMP config profiles are copied into a new sandbox at first boot; OMP can edit its own copy.",
 	}
 }

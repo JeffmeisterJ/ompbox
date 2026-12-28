@@ -30,6 +30,71 @@ log() {
     printf 'build-image: %s\n' "$*" >&2
 }
 
+usage() {
+    cat <<'EOF'
+Usage: scripts/build-image.sh [--omp-config PATH] [--models-config PATH]
+
+Build the ompbox guest image and manifest.
+
+Options:
+  --omp-config PATH      Copy PATH to the guest as the default OMP config
+                         (/etc/ompbox/omp-config.yml). New sandboxes use it
+                         unless an OMP profile is selected in the TUI.
+  --models-config PATH   Copy PATH to the guest as the default OMP model config
+                         (/etc/ompbox/omp-models.yml). New sandboxes use it
+                         unless an OMP profile is selected in the TUI.
+  -h, --help             Show this help.
+
+Environment overrides are documented in README.md.
+EOF
+}
+
+OMP_CONFIG=""
+OMP_MODELS_CONFIG=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --omp-config)
+            [ "$#" -ge 2 ] || die "--omp-config requires a path"
+            OMP_CONFIG="$2"
+            shift 2
+            ;;
+        --omp-config=*)
+            OMP_CONFIG="${1#*=}"
+            shift
+            ;;
+        --models-config|--omp-models-config)
+            [ "$#" -ge 2 ] || die "$1 requires a path"
+            OMP_MODELS_CONFIG="$2"
+            shift 2
+            ;;
+        --models-config=*|--omp-models-config=*)
+            OMP_MODELS_CONFIG="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            die "unknown argument: $1 (try --help)"
+            ;;
+    esac
+done
+
+resolve_input_file() {
+    local flag="$1" path="$2"
+    [ -f "$path" ] || die "$flag file not found: $path"
+    [ -r "$path" ] || die "$flag file is not readable: $path"
+    printf '%s\n' "$(cd "$(dirname "$path")" && pwd)/$(basename "$path")"
+}
+
+if [ -n "$OMP_CONFIG" ]; then
+    OMP_CONFIG="$(resolve_input_file --omp-config "$OMP_CONFIG")"
+fi
+if [ -n "$OMP_MODELS_CONFIG" ]; then
+    OMP_MODELS_CONFIG="$(resolve_input_file --models-config "$OMP_MODELS_CONFIG")"
+fi
+
 # Data root, matching internal/paths.DataRoot.
 if [ -n "${OMPBOX_DATA_ROOT:-}" ]; then
     case "$OMPBOX_DATA_ROOT" in
@@ -295,6 +360,12 @@ for f in \
     install -m 0644 "$ROOT/$f" "$STAGE/guest/$(basename "$f")"
 done
 chmod 0755 "$STAGE/guest/net-setup.sh"
+if [ -n "$OMP_CONFIG" ]; then
+    install -m 0600 "$OMP_CONFIG" "$STAGE/omp-config.yml"
+fi
+if [ -n "$OMP_MODELS_CONFIG" ]; then
+    install -m 0600 "$OMP_MODELS_CONFIG" "$STAGE/omp-models.yml"
+fi
 
 HOST_CA_DIR="${OMPBOX_HOST_CA_DIR:-/usr/local/share/ca-certificates}"
 if [ -d "$HOST_CA_DIR" ]; then
@@ -386,6 +457,12 @@ install -m 0644 "$STAGE/guest/netproxy.service" /etc/systemd/system/ompbox-netpr
 install -m 0644 "$STAGE/guest/ompbox-net.service" /etc/systemd/system/ompbox-net.service
 install -m 0644 "$STAGE/guest/proxy-env.sh" /etc/profile.d/ompbox-proxy.sh
 install -m 0644 "$STAGE/manifest.json" /etc/ompbox/manifest.json
+if [ -f "$STAGE/omp-config.yml" ]; then
+    install -m 0600 "$STAGE/omp-config.yml" /etc/ompbox/omp-config.yml
+fi
+if [ -f "$STAGE/omp-models.yml" ]; then
+    install -m 0600 "$STAGE/omp-models.yml" /etc/ompbox/omp-models.yml
+fi
 
 # Proxy environment for interactive and non-interactive SSH sessions.
 touch /etc/environment

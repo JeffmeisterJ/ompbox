@@ -101,6 +101,9 @@ func PolicyPath(root, name string) string {
 func PresetsPath(root string) string {
 	return filepath.Join(root, "presets.json")
 }
+func OMPProfilesPath(root string) string {
+	return filepath.Join(root, "omp-profiles.json")
+}
 func InstancePath(root, name string) string {
 	return filepath.Join(InstanceDir(root, name), "instance.json")
 }

@@ -952,10 +952,14 @@ func TestNewInstanceFormChoosesPreset(t *testing.T) {
 	if p, ok := m.form.selectedPreset(); !ok || p.Name != "offline" {
 		t.Fatalf("default preset = %+v ok=%v, want offline", p, ok)
 	}
-	// Shift+Tab from Name reaches Policy; left/right cycles presets.
+	// Shift+Tab from Name reaches OMP Config, then Policy; left/right cycles presets.
+	m.handleKey(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.form.focus != 5 {
+		t.Fatalf("Shift+Tab from Name focused %d, want OMP Config (5)", m.form.focus)
+	}
 	m.handleKey(tea.KeyMsg{Type: tea.KeyShiftTab})
 	if m.form.focus != 4 {
-		t.Fatalf("Shift+Tab from Name focused %d, want Policy (4)", m.form.focus)
+		t.Fatalf("Shift+Tab from OMP Config focused %d, want Policy (4)", m.form.focus)
 	}
 	if !strings.Contains(stripANSI(m.View()), "[Left/Right Preset]") {
 		t.Fatalf("Policy focus does not enable preset button:\n%s", stripANSI(m.View()))
