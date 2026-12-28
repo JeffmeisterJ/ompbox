@@ -462,10 +462,11 @@ func (e *Engine) MountShare(ctx context.Context, s policy.Share) error {
 	sock := paths.ShareSocket(e.runtimeRoot, e.name, slot)
 	_ = os.Remove(sock)
 	args := []string{"--shared-dir", s.Source, "--socket-path", sock, "--sandbox=namespace", "--cache=auto"}
+	args = append(args, virtiofsdIDMapArgs(os.Geteuid(), os.Getegid())...)
 	if s.Mode == policy.RO {
 		args = append(args, "--readonly")
 	}
-	cmd := exec.Command(e.virtiofsd, args...)
+	cmd := virtiofsdCommand(e.virtiofsd, args)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
 	logf, err := e.openChildLog()
 	if err != nil {
