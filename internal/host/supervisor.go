@@ -22,7 +22,11 @@ import (
 	"ompbox/internal/usb"
 )
 
-const maxEvents = 200
+const (
+	maxEvents          = 200
+	guestOMPConfigPath = "/home/omp/.omp/agent/config.yml"
+	guestOMPModelsPath = "/home/omp/.omp/agent/models.yml"
+)
 
 type Supervisor struct {
 	dataRoot    string
@@ -468,6 +472,21 @@ func (s *Supervisor) handleLocked(method protocol.Method, raw json.RawMessage) (
 	switch method {
 	case protocol.MethodSnapshot, "":
 		return protocol.Response{OK: true}, false, nil
+	case protocol.MethodReadOMPConfig:
+		if s.state != protocol.StateRunning || !s.engine.Running() {
+			return protocol.Response{}, false, errors.New("VM must be running to read the sandbox OMP config")
+		}
+		ctx, cancel := s.currentCtxLocked(25 * time.Second)
+		defer cancel()
+		data, err := s.engine.ReadGuestFile(ctx, guestOMPConfigPath)
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		models, _, err := s.engine.ReadGuestFileOptional(ctx, guestOMPModelsPath)
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		return protocol.Response{OK: true, OMPConfig: string(data), OMPModels: string(models)}, false, nil
 	case protocol.MethodStart:
 		return s.startLocked()
 	case protocol.MethodStop:

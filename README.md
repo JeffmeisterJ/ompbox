@@ -54,8 +54,17 @@ so build the host binary separately when you want to run the CLI or TUI.
 ## Build the guest image
 
 ```sh
-scripts/build-image.sh
+scripts/build-image.sh [--omp-config PATH] [--models-config PATH]
 ```
+
+`--omp-config PATH` copies a host OMP `config.yml` file into the image at
+`/etc/ompbox/omp-config.yml`. `--models-config PATH` (alias
+`--omp-models-config`) copies an OMP `models.yml` provider/model file into the
+image at `/etc/ompbox/omp-models.yml`. Each new sandbox installs them as
+`/home/omp/.omp/agent/config.yml` and `/home/omp/.omp/agent/models.yml` on
+first boot unless a saved OMP profile is selected in the TUI. The sandbox's
+copies remain writable by `omp` and changes are isolated to that sandbox's
+overlay disk.
 
 The script verifies the published Debian `SHA512SUMS`, builds a static
 `ompbox` binary (`CGO_ENABLED=0`), copies `omp`, provisions a throwaway
@@ -143,12 +152,42 @@ Manager keys:
 | --- | --- |
 | `Enter` | Enter the selected VM: start it if needed and attach `omp`; `Ctrl-D` detaches back to the TUI while `omp` keeps running, and a later Enter/attach resumes it |
 | `e` | Open the selected instance's policy screen; changes apply live if the VM is running |
-| `n` | New-instance form: name (prefilled with the next free `sandbox`, `sandbox-2`, ... name), memory MiB (default 4096), vCPUs (default 2), disk GiB (default 20), and **Policy** preset (default `offline`; `Tab` to the Policy field and use `Left`/`Right` to choose). Validates the name, selected preset, and built guest image, creates the instance and opens its supervisor without starting the VM |
+| `n` | New-instance form: name (prefilled with the next free `sandbox`, `sandbox-2`, ... name), memory MiB (default 4096), vCPUs (default 2), disk GiB (default 20), **Policy** preset (default `offline`), and **OMP Config** profile (default `(image default)`). `Tab` to a field and use `Left`/`Right` to cycle Policy or OMP Config. Validates the name, selected preset, selected OMP profile, and built guest image, creates the instance and opens its supervisor without starting the VM |
 | `s` | Start or stop the VM (stop requires confirmation) |
 | `d` | Destroy a stopped instance after confirmation; deletes instance state, never host share directories |
+| `c` | Save the selected running sandbox's current OMP config as a TUI profile |
+| `p` | Open OMP profiles: export or delete saved configs |
 | `r` | Refresh the instance list |
 | `?` | Key help |
 | `q` / `Ctrl+C` | Quit the TUI, leaving any VM and supervisor running |
+
+### OMP config profiles
+
+A new sandbox starts with the image default OMP settings (`config.yml` and,
+when supplied, `models.yml`) or the OMP profile chosen in the new-instance
+form. The files are installed at `/home/omp/.omp/agent/config.yml` and
+`/home/omp/.omp/agent/models.yml` on first boot, owned by the sandbox's `omp`
+user, and persist in the sandbox overlay. Inside the sandbox, `omp` and its
+tools can edit them normally without affecting any other sandbox.
+
+Profiles are managed from the instance manager and stored in
+`DATA_ROOT/omp-profiles.json` (mode 0600). Each profile stores a name, optional
+description, `config.yml` text, optional `models.yml` provider/model text,
+source sandbox name, and creation time.
+
+- Select a running sandbox in the manager and press `c` to read its current
+  `config.yml` and `models.yml` through the guest agent and save them as one
+  profile. The form asks for a profile name (`[a-z0-9][a-z0-9_-]{0,31}`) and
+  optional description; duplicate names are rejected inline.
+- Press `p` to open the **OMP profiles** screen. `Up`/`Down` selects a profile;
+  `e` exports `config.yml` to the config path and, when present, `models.yml`
+  to a second models path (`Tab` switches between the path fields; relative
+  paths resolve from the current directory and `~` is expanded), `d` deletes
+  the profile after confirmation, and `r` reloads `omp-profiles.json`.
+- When creating a new sandbox, select a saved profile on the **OMP Config**
+  field with `Left`/`Right`. The selected profile's `config.yml` and
+  `models.yml` are copied into the new sandbox on first boot; later edits
+  inside that sandbox stay local.
 
 ### Policy screen
 
@@ -343,8 +382,8 @@ Data root:
 Each instance directory contains immutable `instance.json`, durable
 `policy.json`, the qcow2 overlay, the per-instance SSH key, known-hosts file,
 and seed ISO. Built images live under `images/` with `guest.qcow2` and
-`manifest.json`. Data and runtime directories are mode 0700; sockets are mode
-0600.
+`manifest.json`; saved OMP config profiles live in `omp-profiles.json`. Data
+and runtime directories are mode 0700; sockets are mode 0600.
 
 Runtime root fallback order:
 

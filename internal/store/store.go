@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,11 @@ func ValidateSpec(spec protocol.InstanceSpec) error {
 	if spec.DiskGiB < 1 || spec.DiskGiB > 4096 {
 		return fmt.Errorf("disk size must be 1-4096 GiB")
 	}
+	if spec.OMPConfigProfile != "" {
+		if err := ValidateOMPProfileName(spec.OMPConfigProfile); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -51,6 +57,8 @@ type CreateParams struct {
 	VCPUs     int
 	DiskGiB   int
 	BaseImage string
+	// OMPConfigProfile seeds the sandbox OMP config on first boot.
+	OMPConfigProfile string
 	// Policy seeds the instance's desired policy. Zero means empty/offline.
 	Policy policy.Policy
 }
@@ -105,13 +113,26 @@ func CreateInstance(root string, p CreateParams) (protocol.InstanceSpec, error) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return protocol.InstanceSpec{}, err
 	}
+	var ompConfig, ompModels []byte
+	hasOMPConfig := p.OMPConfigProfile != ""
+	hasOMPModels := false
+	if hasOMPConfig {
+		profile, err := GetOMPProfile(root, p.OMPConfigProfile)
+		if err != nil {
+			return protocol.InstanceSpec{}, fmt.Errorf("OMP config profile: %w", err)
+		}
+		ompConfig = []byte(profile.Config)
+		hasOMPModels = profile.ModelsConfig != ""
+		ompModels = []byte(profile.ModelsConfig)
+	}
 	spec := protocol.InstanceSpec{
-		Name:      p.Name,
-		MemoryMiB: p.MemoryMiB,
-		VCPUs:     p.VCPUs,
-		DiskGiB:   p.DiskGiB,
-		BaseImage: baseAbs,
-		CreatedAt: time.Now().UTC(),
+		Name:             p.Name,
+		MemoryMiB:        p.MemoryMiB,
+		VCPUs:            p.VCPUs,
+		DiskGiB:          p.DiskGiB,
+		BaseImage:        baseAbs,
+		OMPConfigProfile: strings.ToLower(strings.TrimSpace(p.OMPConfigProfile)),
+		CreatedAt:        time.Now().UTC(),
 	}
 	if spec.MemoryMiB == 0 {
 		spec.MemoryMiB = 4096
@@ -156,7 +177,7 @@ func CreateInstance(root string, p CreateParams) (protocol.InstanceSpec, error) 
 		return protocol.InstanceSpec{}, fmt.Errorf("ssh-keygen: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	_ = os.Chmod(keyPath, 0o600)
-	if err := createSeed(tmpDir, p.Name, keyPath+".pub"); err != nil {
+	if err := createSeed(tmpDir, p.Name, keyPath+".pub", ompConfig, hasOMPConfig, ompModels, hasOMPModels); err != nil {
 		return protocol.InstanceSpec{}, err
 	}
 	overlay := filepath.Join(tmpDir, "overlay.qcow2")
@@ -177,7 +198,7 @@ func CreateInstance(root string, p CreateParams) (protocol.InstanceSpec, error) 
 	return spec, nil
 }
 
-func createSeed(dir, name, pubKeyPath string) error {
+func createSeed(dir, name, pubKeyPath string, ompConfig []byte, hasOMPConfig bool, ompModels []byte, hasOMPModels bool) error {
 	pub, err := os.ReadFile(pubKeyPath)
 	if err != nil {
 		return err
@@ -191,20 +212,7 @@ func createSeed(dir, name, pubKeyPath string) error {
 	instanceID := fmt.Sprintf("ompbox-%s-%s", name, hex.EncodeToString(rb[:8]))
 	meta := fmt.Sprintf("instance-id: %s\nlocal-hostname: ompbox-%s\n", instanceID, name)
 	key := strings.TrimSpace(string(pub))
-	userData := fmt.Sprintf(`#cloud-config
-disable_root: true
-ssh_pwauth: false
-users:
-  - name: omp
-    gecos: omp sandbox user
-    shell: /bin/bash
-    lock_passwd: true
-    ssh_authorized_keys:
-      - %s
-runcmd:
-  - [sh, -c, "getent group omp >/dev/null || groupadd omp; groupmod -o -g %d omp; usermod -o -u %d -g %d omp; chown -R %d:%d /home/omp; true"]
-  - [sh, -c, "rm -f /root/.ssh/authorized_keys; true"]
-`, key, gid, uid, gid, uid, gid)
+	userData := buildSeedUserData(key, uid, gid, ompConfig, hasOMPConfig, ompModels, hasOMPModels)
 	metaPath := filepath.Join(dir, "meta-data")
 	dataPath := filepath.Join(dir, "user-data")
 	if err := os.WriteFile(metaPath, []byte(meta), 0o600); err != nil {
@@ -221,6 +229,39 @@ runcmd:
 	_ = os.Remove(metaPath)
 	_ = os.Remove(dataPath)
 	return nil
+}
+
+func buildSeedUserData(key string, uid, gid int, ompConfig []byte, hasOMPConfig bool, ompModels []byte, hasOMPModels bool) string {
+	var stages strings.Builder
+	if hasOMPConfig {
+		fmt.Fprintf(&stages, "  - path: /tmp/ompbox-omp-config.yml\n    owner: root:root\n    permissions: '0600'\n    encoding: b64\n    content: %s\n", base64.StdEncoding.EncodeToString(ompConfig))
+	}
+	if hasOMPModels {
+		fmt.Fprintf(&stages, "  - path: /tmp/ompbox-omp-models.yml\n    owner: root:root\n    permissions: '0600'\n    encoding: b64\n    content: %s\n", base64.StdEncoding.EncodeToString(ompModels))
+	}
+	writeFiles := ""
+	if stages.Len() > 0 {
+		writeFiles = "write_files:\n" + stages.String()
+	}
+	installCmd := fmt.Sprintf("install -d -m 0700 -o %d -g %d /home/omp/.omp /home/omp/.omp/agent", uid, gid)
+	installCmd += fmt.Sprintf("; if [ -f /tmp/ompbox-omp-config.yml ]; then install -m 0600 -o %d -g %d /tmp/ompbox-omp-config.yml /home/omp/.omp/agent/config.yml && rm -f /tmp/ompbox-omp-config.yml; elif [ -f /etc/ompbox/omp-config.yml ]; then install -m 0600 -o %d -g %d /etc/ompbox/omp-config.yml /home/omp/.omp/agent/config.yml; fi", uid, gid, uid, gid)
+	installCmd += fmt.Sprintf("; if [ -f /tmp/ompbox-omp-models.yml ]; then install -m 0600 -o %d -g %d /tmp/ompbox-omp-models.yml /home/omp/.omp/agent/models.yml && rm -f /tmp/ompbox-omp-models.yml; elif [ -f /etc/ompbox/omp-models.yml ]; then install -m 0600 -o %d -g %d /etc/ompbox/omp-models.yml /home/omp/.omp/agent/models.yml; fi", uid, gid, uid, gid)
+	installCmd += fmt.Sprintf("; chown -R %d:%d /home/omp/.omp", uid, gid)
+	return fmt.Sprintf(`#cloud-config
+disable_root: true
+ssh_pwauth: false
+%susers:
+  - name: omp
+    gecos: omp sandbox user
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - %s
+runcmd:
+  - [sh, -c, "getent group omp >/dev/null || groupadd omp; groupmod -o -g %d omp; usermod -o -u %d -g %d omp; chown -R %d:%d /home/omp; true"]
+  - [sh, -c, "rm -f /root/.ssh/authorized_keys; true"]
+  - [sh, -c, "%s"]
+`, writeFiles, key, gid, uid, gid, uid, gid, installCmd)
 }
 
 func ListInstances(root string) ([]protocol.InstanceSpec, error) {

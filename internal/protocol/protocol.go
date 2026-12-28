@@ -16,12 +16,13 @@ const (
 )
 
 type InstanceSpec struct {
-	Name      string    `json:"name"`
-	MemoryMiB int       `json:"memory_mib"`
-	VCPUs     int       `json:"vcpus"`
-	DiskGiB   int       `json:"disk_gib"`
-	BaseImage string    `json:"base_image"`
-	CreatedAt time.Time `json:"created_at"`
+	Name             string    `json:"name"`
+	MemoryMiB        int       `json:"memory_mib"`
+	VCPUs            int       `json:"vcpus"`
+	DiskGiB          int       `json:"disk_gib"`
+	BaseImage        string    `json:"base_image"`
+	OMPConfigProfile string    `json:"omp_config_profile,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type Event struct {
@@ -93,9 +94,11 @@ type Request struct {
 }
 
 type Response struct {
-	OK       bool      `json:"ok"`
-	Error    string    `json:"error,omitempty"`
-	Snapshot *Snapshot `json:"snapshot,omitempty"`
+	OK        bool      `json:"ok"`
+	Error     string    `json:"error,omitempty"`
+	Snapshot  *Snapshot `json:"snapshot,omitempty"`
+	OMPConfig string    `json:"omp_config,omitempty"`
+	OMPModels string    `json:"omp_models,omitempty"`
 }
 
 type AddShareParams struct {
@@ -140,6 +143,7 @@ type Method string
 
 const (
 	MethodSnapshot       Method = "snapshot"
+	MethodReadOMPConfig  Method = "readOmpConfig"
 	MethodStart          Method = "start"
 	MethodStop           Method = "stop"
 	MethodAddShare       Method = "addShare"

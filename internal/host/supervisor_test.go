@@ -39,7 +39,10 @@ type fakeBackend struct {
 	netGen  uint64
 	cleanup int
 
-	ruleFlows map[string]int
+	ruleFlows     map[string]int
+	guestFile     []byte
+	guestModels   []byte
+	guestModelsOK bool
 }
 
 func newFakeBackend() *fakeBackend {
@@ -118,6 +121,14 @@ func (f *fakeBackend) RevokeShare(ctx context.Context, name string) error {
 	}
 	delete(f.shares, name)
 	return nil
+}
+func (f *fakeBackend) ReadGuestFile(ctx context.Context, path string) ([]byte, error) {
+	f.calls = append(f.calls, "read:"+path)
+	return append([]byte(nil), f.guestFile...), nil
+}
+func (f *fakeBackend) ReadGuestFileOptional(ctx context.Context, path string) ([]byte, bool, error) {
+	f.calls = append(f.calls, "read-optional:"+path)
+	return append([]byte(nil), f.guestModels...), f.guestModelsOK, nil
 }
 func (f *fakeBackend) ScanUSB() ([]usb.Device, error) {
 	return append([]usb.Device(nil), f.devices...), nil
@@ -723,4 +734,42 @@ func itemForTest(t *testing.T, items []protocol.ItemStatus, kind, name string) p
 	}
 	t.Fatalf("item %s/%s not found in %+v", kind, name, items)
 	return protocol.ItemStatus{}
+}
+
+func TestReadOMPConfigFromRunningGuest(t *testing.T) {
+	fake := newFakeBackend()
+	sup, _, _ := newFakeSupervisor(t, normalized(t, policy.Empty()), fake)
+	if resp, _, err := sup.handleLocked(protocol.MethodReadOMPConfig, nil); err == nil || resp.OK {
+		t.Fatalf("stopped VM read OMP config = %+v, %v; want error", resp, err)
+	}
+
+	fake.running = true
+	fake.guestFile = []byte("model: test\n")
+	fake.guestModels = []byte("providers:\n  custom: {}\n")
+	fake.guestModelsOK = true
+	sup.state = protocol.StateRunning
+	raw, _ := json.Marshal(protocol.Request{Method: string(protocol.MethodReadOMPConfig)})
+	var req protocol.Request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatal(err)
+	}
+	resp, _, err := sup.handleLocked(protocol.MethodReadOMPConfig, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.OMPConfig != "model: test\n" || resp.OMPModels != "providers:\n  custom: {}\n" {
+		t.Fatalf("read OMP config response = %+v", resp)
+	}
+	foundConfig, foundModels := false, false
+	for _, call := range fake.calls {
+		if call == "read:"+guestOMPConfigPath {
+			foundConfig = true
+		}
+		if call == "read-optional:"+guestOMPModelsPath {
+			foundModels = true
+		}
+	}
+	if !foundConfig || !foundModels {
+		t.Fatalf("fake calls = %v, want reads of %s and %s", fake.calls, guestOMPConfigPath, guestOMPModelsPath)
+	}
 }

@@ -129,6 +129,7 @@ const (
 	confirmDestroy
 	confirmApplyPreset
 	confirmPresetDelete
+	confirmOMPProfileDelete
 )
 
 // confirmState is an explicit, fail-safe confirmation. Every confirmation

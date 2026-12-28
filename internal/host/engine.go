@@ -54,6 +54,8 @@ type VMBackend interface {
 	ActiveShares() []ShareState
 	MountShare(ctx context.Context, s policy.Share) error
 	RevokeShare(ctx context.Context, name string) error
+	ReadGuestFile(ctx context.Context, path string) ([]byte, error)
+	ReadGuestFileOptional(ctx context.Context, path string) ([]byte, bool, error)
 	ScanUSB() ([]usb.Device, error)
 	ActiveUSB() []USBState
 	AttachUSB(ctx context.Context, d usb.Device) error
@@ -645,6 +647,38 @@ func killCmd(cmd *exec.Cmd, done <-chan struct{}) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 	}
+}
+
+func (e *Engine) ReadGuestFileOptional(ctx context.Context, path string) ([]byte, bool, error) {
+	if e.qga == nil {
+		return nil, false, errors.New("guest agent not connected")
+	}
+	script := `if [ -f "$1" ]; then /bin/cat -- "$1"; else exit 3; fi`
+	code, stdout, stderr, err := e.qga.Exec(ctx, "/bin/sh", []string{"-c", script, "ompbox", path}, 20*time.Second)
+	if err != nil {
+		return nil, false, fmt.Errorf("read guest file %s: %w", path, err)
+	}
+	if code == 3 {
+		return nil, false, nil
+	}
+	if code != 0 {
+		return nil, false, fmt.Errorf("read guest file %s failed (exit %d): %s", path, code, strings.TrimSpace(string(stderr)))
+	}
+	return stdout, true, nil
+}
+
+func (e *Engine) ReadGuestFile(ctx context.Context, path string) ([]byte, error) {
+	if e.qga == nil {
+		return nil, errors.New("guest agent not connected")
+	}
+	code, stdout, stderr, err := e.qga.Exec(ctx, "/bin/cat", []string{"--", path}, 20*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("read guest file %s: %w", path, err)
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("read guest file %s failed (exit %d): %s", path, code, strings.TrimSpace(string(stderr)))
+	}
+	return stdout, nil
 }
 
 func (e *Engine) RevokeShare(ctx context.Context, name string) error {
