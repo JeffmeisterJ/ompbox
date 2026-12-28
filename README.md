@@ -319,7 +319,8 @@ ompbox exec NAME -- COMMAND...
 - `policy NAME` opens that instance's policy screen directly.
 - `attach NAME` starts the VM if needed and attaches `omp` over SSH. The SSH
   connection uses the per-instance key, known-hosts file, and a `ProxyCommand`
-  over the Unix-socket hostfwd; there is no host TCP listener. `omp` runs as
+  over a private Unix socket bridged to an ephemeral `127.0.0.1` QEMU hostfwd
+  port (QEMU 8.2 cannot bind hostfwd directly to a Unix socket). `omp` runs as
   guest user `omp` in `/mnt/omp/<workspace>` when named, or when exactly one
   share exists, otherwise in `$HOME`. A missing workspace fails before SSH.
   Inside the guest, `omp` runs in a persistent PTY session owned by a small

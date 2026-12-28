@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -106,11 +108,13 @@ type Engine struct {
 	virtiofsd   string
 	qemu        string
 
-	proc    *qemuProc
-	started time.Time
-	qmp     *qmp.Client
-	qga     *qga.Client
-	egress  *Egress
+	proc         *qemuProc
+	started      time.Time
+	qmp          *qmp.Client
+	qga          *qga.Client
+	egress       *Egress
+	sshProxyLn   net.Listener
+	sshProxyPath string
 
 	shares       map[string]*activeShare
 	usbByPort    map[string]*activeUSB
@@ -223,6 +227,17 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 	for _, path := range []string{paths.QMPSocket(e.runtimeRoot, e.name), paths.QGASocket(e.runtimeRoot, e.name), paths.SSHSocket(e.runtimeRoot, e.name)} {
 		_ = os.Remove(path)
 	}
+	sshPort, err := reserveLoopbackPort()
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("reserve loopback SSH port: %w", err)
+	}
+	sshPath := paths.SSHSocket(e.runtimeRoot, e.name)
+	sshLn, err := startUnixTCPProxy(sshPath, fmt.Sprintf("127.0.0.1:%d", sshPort))
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("start SSH socket bridge: %w", err)
+	}
+	e.sshProxyLn = sshLn
+	e.sshProxyPath = sshPath
 	logPath := filepath.Join(paths.InstanceDir(e.dataRoot, e.name), "qemu.log")
 	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -244,7 +259,7 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 		"-device", "virtio-serial-pci,id=vser0",
 		"-device", "virtserialport,bus=vser0.0,chardev=qga,name=org.qemu.guest_agent.0",
 		"-device", "qemu-xhci,id=usb0",
-		"-netdev", qemuUserNetArg(e),
+		"-netdev", qemuUserNetArg(e, sshPort),
 		"-device", "virtio-net-pci,netdev=net0",
 	}
 	for i := range maxShareSlots {
@@ -292,7 +307,11 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 			break
 		}
 		if time.Now().After(qmpDeadline) || !e.Running() {
-			return 0, time.Time{}, fmt.Errorf("connect QMP: %w (%v)", err, proc.waitErr())
+			msg := fmt.Errorf("connect QMP: %w (%v)", err, proc.waitErr())
+			if tail := readFileTail(logPath, 4096); tail != "" {
+				msg = fmt.Errorf("%w; QEMU log: %s", msg, tail)
+			}
+			return 0, time.Time{}, msg
 		}
 		select {
 		case <-ctx.Done():
@@ -301,8 +320,6 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 		}
 	}
 	e.qmp = qc
-	// hostfwd Unix socket is created during net initialization; enforce mode.
-	_ = os.Chmod(paths.SSHSocket(e.runtimeRoot, e.name), 0o600)
 
 	// Wait for QGA and cloud-init completion.
 	qa := qga.New(paths.QGASocket(e.runtimeRoot, e.name))
@@ -346,24 +363,129 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 // is a single shared stream for QEMU's lifetime, so each guest TCP connection
 // instead spawns a tiny host-side relay helper that connects to our mode-0600
 // proxy or DNS Unix socket. All policy still lives in the supervisor.
-func qemuUserNetArg(e *Engine) string {
+//
+// QEMU 8.2 does not support Unix-socket hostfwd, so the SSH hostfwd binds an
+// ephemeral loopback TCP port that is bridged to the private Unix socket.
+func qemuUserNetArg(e *Engine, sshPort int) string {
 	exe, err := os.Executable()
 	if err != nil {
 		exe = "/proc/self/exe"
 	}
 	egressCmd := "/bin/sh -c " + qemuShellQuote(qemuShellQuote(exe)+" __connect-service "+qemuShellQuote(e.name)+" egress")
 	dnsCmd := "/bin/sh -c " + qemuShellQuote(qemuShellQuote(exe)+" __connect-service "+qemuShellQuote(e.name)+" dns")
-	ssh := paths.SSHSocket(e.runtimeRoot, e.name)
 	parts := []string{
 		"user", "id=net0", "restrict=on", "ipv6=off",
 		"guestfwd=tcp:10.0.2.100:3128-cmd:" + egressCmd,
 		"guestfwd=tcp:10.0.2.100:5353-cmd:" + dnsCmd,
-		"hostfwd=unix:" + ssh + "-:22",
+		"hostfwd=tcp:127.0.0.1:" + strconv.Itoa(sshPort) + "-:22",
 	}
 	for i := range parts {
 		parts[i] = qemuOptionEscape(parts[i])
 	}
 	return strings.Join(parts, ",")
+}
+
+func reserveLoopbackPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return 0, errors.New("unexpected loopback listener address")
+	}
+	return addr.Port, nil
+}
+
+func startUnixTCPProxy(path, target string) (net.Listener, error) {
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go proxyUnixToTCP(conn, target)
+		}
+	}()
+	return ln, nil
+}
+
+func proxyUnixToTCP(conn net.Conn, target string) {
+	defer conn.Close()
+	upstream, err := net.DialTimeout("tcp", target, 5*time.Second)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(upstream, conn)
+		if tc, ok := upstream.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(conn, upstream)
+		if uc, ok := conn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	<-done
+	<-done
+}
+
+func readFileTail(path string, maxBytes int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	offset := fi.Size() - maxBytes
+	if offset < 0 {
+		offset = 0
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return ""
+	}
+	tail := strings.TrimSpace(string(b))
+	if offset > 0 {
+		if i := strings.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
+			tail = tail[i+1:]
+		}
+	}
+	return tail
+}
+
+func (e *Engine) stopSSHProxy() {
+	if e.sshProxyLn != nil {
+		_ = e.sshProxyLn.Close()
+		e.sshProxyLn = nil
+	}
+	if e.sshProxyPath != "" {
+		_ = os.Remove(e.sshProxyPath)
+		e.sshProxyPath = ""
+	}
 }
 
 func qemuShellQuote(s string) string {
@@ -764,6 +886,7 @@ func (e *Engine) DetachUSB(ctx context.Context, port string) error {
 
 func (e *Engine) Stop(ctx context.Context, p policy.Policy, gen uint64) error {
 	if e.proc == nil {
+		e.stopSSHProxy()
 		e.egress.Stop()
 		return nil
 	}
@@ -817,6 +940,7 @@ func (e *Engine) Stop(ctx context.Context, p policy.Policy, gen uint64) error {
 		e.qga = nil
 	}
 	e.egress.Stop()
+	e.stopSSHProxy()
 	e.proc = nil
 	e.started = time.Time{}
 	e.removeRuntimeSockets()
@@ -841,6 +965,7 @@ func (e *Engine) CleanupAfterExit(p policy.Policy, gen uint64) {
 	e.usbByPort = make(map[string]*activeUSB)
 	e.badShareSlot = make(map[int]bool)
 	e.egress.Stop()
+	e.stopSSHProxy()
 	e.proc = nil
 	e.started = time.Time{}
 	e.removeRuntimeSockets()
