@@ -296,6 +296,15 @@ for f in \
 done
 chmod 0755 "$STAGE/guest/net-setup.sh"
 
+HOST_CA_DIR="${OMPBOX_HOST_CA_DIR:-/usr/local/share/ca-certificates}"
+if [ -d "$HOST_CA_DIR" ]; then
+    mkdir -p "$STAGE/host-ca"
+    for ca in "$HOST_CA_DIR"/*.crt "$HOST_CA_DIR"/*.pem; do
+        [ -f "$ca" ] || continue
+        install -m 0644 "$ca" "$STAGE/host-ca/$(basename "$ca")"
+    done
+fi
+
 # The final image digest is only known after sealing, so the guest copy carries
 # the same schema with empty image digest fields; the host manifest has them.
 write_manifest "$STAGE/manifest.json" "$FINAL_IMAGE" "" 0
@@ -307,6 +316,19 @@ export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 export APT_LISTCHANGES_FRONTEND=none
 STAGE=/tmp/ompbox-build
+
+if [ -d "$STAGE/host-ca" ]; then
+    install -d -m 0755 /usr/local/share/ca-certificates
+    for ca in "$STAGE/host-ca"/*; do
+        [ -f "$ca" ] || continue
+        install -m 0644 "$ca" /usr/local/share/ca-certificates/
+    done
+    if command -v update-ca-certificates >/dev/null 2>&1; then
+        update-ca-certificates
+    else
+        cat "$STAGE/host-ca/"* >> /etc/ssl/certs/ca-certificates.crt
+    fi
+fi
 
 apt-get update
 apt-get -o Dpkg::Options::="--force-confdef" \
