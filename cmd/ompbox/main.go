@@ -444,18 +444,7 @@ func doctorCommand() error {
 	}
 	add("QEMU with vhost-user-fs-pci/usb-host/qemu-xhci", qemuOK, qemuInfo)
 
-	vf := os.Getenv("OMPBOX_VIRTIOFSD")
-	if vf == "" {
-		for _, candidate := range []string{"/usr/libexec/virtiofsd", "/usr/lib/virtiofsd"} {
-			if _, err := os.Stat(candidate); err == nil {
-				vf = candidate
-				break
-			}
-		}
-		if vf == "" {
-			vf, _ = exec.LookPath("virtiofsd")
-		}
-	}
+	vf := host.LocateVirtiofsd()
 	vfOK := false
 	vfInfo := "not found"
 	if vf != "" {
