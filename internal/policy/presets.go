@@ -166,6 +166,12 @@ func SamePolicy(a, b Policy) bool {
 	if b.USB == nil {
 		b.USB = []USBRule{}
 	}
+	if a.PortForwards == nil {
+		a.PortForwards = []PortForward{}
+	}
+	if b.PortForwards == nil {
+		b.PortForwards = []PortForward{}
+	}
 	return reflect.DeepEqual(a, b)
 }
 

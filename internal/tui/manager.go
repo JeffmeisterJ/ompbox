@@ -971,7 +971,7 @@ func (m *managerModel) managerListBody(width, capacity int) []string {
 	}
 	header := "  " + padRight("NAME", 32) + " " + padRight("STATE", 12) + " " +
 		padRight("GEN", 4) + " " + padRight("FS", 3) + " " + padRight("NET", 3) + " " +
-		padRight("USB", 3) + " " + "ERR"
+		padRight("FWD", 3) + " " + padRight("USB", 3) + " " + "ERR"
 	rowsCap := capacity - 1
 	if rowsCap < 1 {
 		rowsCap = 1
@@ -989,13 +989,14 @@ func (m *managerModel) managerListBody(width, capacity int) []string {
 			state = protocol.StateStopped
 		}
 		gen := row.policy.Generation
-		line := fmt.Sprintf("%s %s %s %4d %3d %3d %3d %3d",
+		line := fmt.Sprintf("%s %s %s %4d %3d %3d %3d %3d %3d",
 			marker,
 			padRight(row.spec.Name, 32),
 			padRight(state, 12),
 			gen,
 			len(row.policy.Shares),
 			len(row.policy.Network),
+			len(row.policy.PortForwards),
 			len(row.policy.USB),
 			row.errorCount,
 		)

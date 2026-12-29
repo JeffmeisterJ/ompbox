@@ -601,6 +601,63 @@ func (s *Supervisor) handleLocked(method protocol.Method, raw json.RawMessage) (
 		s.addEventLocked("info", "desired network rule "+p.ID+" removed")
 		s.reconcileIfRunningLocked()
 		return protocol.Response{OK: true}, false, nil
+	case protocol.MethodAddPortForward:
+		var p protocol.AddPortForwardParams
+		if err := decodeParams(raw, &p); err != nil {
+			return protocol.Response{}, false, err
+		}
+		next, changed, err := policy.AddPortForward(&s.pol, policy.PortForward{HostPort: p.HostPort, GuestAddress: p.GuestAddress, GuestPort: p.GuestPort})
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		if !changed {
+			return protocol.Response{OK: true}, false, nil
+		}
+		if err := store.SavePolicy(s.dataRoot, s.name, next); err != nil {
+			return protocol.Response{}, false, fmt.Errorf("save policy: %w", err)
+		}
+		s.pol = next
+		s.touchedLocked()
+		s.addEventLocked("info", fmt.Sprintf("desired port forward added: 127.0.0.1:%d", p.HostPort))
+		s.reconcileIfRunningLocked()
+		return protocol.Response{OK: true}, false, nil
+	case protocol.MethodUpdatePortForward:
+		var p protocol.UpdatePortForwardParams
+		if err := decodeParams(raw, &p); err != nil {
+			return protocol.Response{}, false, err
+		}
+		next, changed, err := policy.UpdatePortForward(&s.pol, p.ID, policy.PortForward{HostPort: p.HostPort, GuestAddress: p.GuestAddress, GuestPort: p.GuestPort})
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		if !changed {
+			return protocol.Response{OK: true}, false, nil
+		}
+		if err := store.SavePolicy(s.dataRoot, s.name, next); err != nil {
+			return protocol.Response{}, false, fmt.Errorf("save policy: %w", err)
+		}
+		s.pol = next
+		s.touchedLocked()
+		s.addEventLocked("info", "desired port forward "+p.ID+" updated")
+		s.reconcileIfRunningLocked()
+		return protocol.Response{OK: true}, false, nil
+	case protocol.MethodRemovePortForward:
+		var p protocol.RemovePortForwardParams
+		if err := decodeParams(raw, &p); err != nil {
+			return protocol.Response{}, false, err
+		}
+		next, _, err := policy.RemovePortForward(&s.pol, p.ID)
+		if err != nil {
+			return protocol.Response{}, false, err
+		}
+		if err := store.SavePolicy(s.dataRoot, s.name, next); err != nil {
+			return protocol.Response{}, false, fmt.Errorf("save policy: %w", err)
+		}
+		s.pol = next
+		s.touchedLocked()
+		s.addEventLocked("info", "desired port forward "+p.ID+" removed")
+		s.reconcileIfRunningLocked()
+		return protocol.Response{OK: true}, false, nil
 	case protocol.MethodApplyPolicy:
 		var p protocol.ApplyPolicyParams
 		if err := decodeParams(raw, &p); err != nil {
@@ -1150,6 +1207,32 @@ func (s *Supervisor) snapshotLocked() *protocol.Snapshot {
 			item.Actual = "saved (VM stopped)"
 		}
 		snap.ActiveFlows += item.Flows
+		snap.Items = append(snap.Items, item)
+	}
+	// Port-forward listener states.
+	forwardStates := s.engine.PortForwardStates(p)
+	stateByPort := make(map[int]PortForwardState, len(forwardStates))
+	for _, state := range forwardStates {
+		stateByPort[state.HostPort] = state
+	}
+	for _, f := range p.PortForwards {
+		item := protocol.ItemStatus{Kind: "port_forward", ID: f.ID, Desired: f.String()}
+		state := stateByPort[f.HostPort]
+		switch {
+		case s.state != protocol.StateRunning:
+			item.State = "pending"
+			item.Actual = "saved (VM stopped)"
+		case state.Active:
+			item.State = "active"
+			item.Actual = "listening on 127.0.0.1:" + fmt.Sprint(f.HostPort)
+		case state.Error != "":
+			item.State = "failed"
+			item.Error = state.Error
+			item.Actual = "listener failed"
+		default:
+			item.State = "pending"
+			item.Actual = "listener not active"
+		}
 		snap.Items = append(snap.Items, item)
 	}
 	// USB scan and table.

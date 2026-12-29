@@ -68,8 +68,8 @@ func (f *presetForm) render(width int, current policy.Policy) []string {
 		"",
 	}
 	lines = appendHintLines(lines, width,
-		fmt.Sprintf("Saves current policy: %d share(s), %d network rule(s), %d USB rule(s).",
-			len(current.Shares), len(current.Network), len(current.USB)),
+		fmt.Sprintf("Saves current policy: %d share(s), %d network rule(s), %d port forward(s), %d USB rule(s).",
+			len(current.Shares), len(current.Network), len(current.PortForwards), len(current.USB)),
 		"Preset name: [a-z0-9][a-z0-9_-]{0,31}.",
 		"Saved with your config in presets.json; share paths are kept and checked on apply.",
 	)
@@ -160,8 +160,8 @@ func (m *policyModel) selectPreset(name string) {
 }
 
 func policyCountsLine(p policy.Policy) string {
-	return fmt.Sprintf("%d share(s), %d network rule(s), %d USB rule(s)",
-		len(p.Shares), len(p.Network), len(p.USB))
+	return fmt.Sprintf("%d share(s), %d network rule(s), %d port forward(s), %d USB rule(s)",
+		len(p.Shares), len(p.Network), len(p.PortForwards), len(p.USB))
 }
 
 func (m *policyModel) openSavePresetForm() tea.Cmd {
@@ -336,7 +336,7 @@ func (m *policyModel) presetsBody(width, capacity int) []string {
 	}
 	start, end := window(len(presets), m.presetSel, rowsCap)
 	header := "  " + padRight("PRESET", 22) + " " + padRight("ORIGIN", 8) + " " +
-		padRight("FS", 3) + " " + padRight("NET", 4) + " " + "USB"
+		padRight("FS", 3) + " " + padRight("NET", 4) + " " + padRight("FWD", 4) + " " + "USB"
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(presets))
 	lines = append(lines, styleColumnHeader.Render(padANSI(truncateLine(header, width), width)))
 	for i := start; i < end; i++ {
@@ -349,12 +349,13 @@ func (m *policyModel) presetsBody(width, capacity int) []string {
 		if i == m.presetSel {
 			marker = ">"
 		}
-		line := fmt.Sprintf("%s %s %s %3d %4d %3d",
+		line := fmt.Sprintf("%s %s %s %3d %4d %4d %3d",
 			marker,
 			padRight(p.Name, 22),
 			padRight(origin, 8),
 			len(p.Policy.Shares),
 			len(p.Policy.Network),
+			len(p.Policy.PortForwards),
 			len(p.Policy.USB),
 		)
 		line = truncateLine(line, width)

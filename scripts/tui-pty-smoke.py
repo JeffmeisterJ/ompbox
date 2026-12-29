@@ -3,11 +3,13 @@
 
 This drives the real binary through Bubble Tea in a pseudo-terminal at 80x24:
 new-instance form, policy tabs, invalid form error, add/remove network rule,
-confirmation default-No behavior, resize, manager Escape, and destroy. It does
-not start the VM (the guest image here is a tiny valid qcow2 placeholder).
+local port-forward add/edit/remove, confirmation default-No behavior, resize,
+manager Escape, and destroy. It does not start the VM (the guest image here is
+a tiny valid qcow2 placeholder).
 """
 
 import fcntl
+import json
 import os
 import pty
 import re
@@ -265,6 +267,67 @@ def main():
             sess.wait_for("Remove network rule")
             sess.send("y")
             sess.wait_for("network rule removed")
+
+            # Network has two visible sections: Firewall and Local port forwards.
+            # Left/Right switches sections; l is not a shortcut.
+            sess.wait_for("Firewall")
+            sess.wait_for("Local port forwards")
+            sess.send("l")
+            time.sleep(0.25)
+            body = strip_ansi(sess.raw.decode("utf-8", "replace"))
+            if "No network rules" not in body:
+                raise AssertionError("l unexpectedly switched away from Firewall")
+            sess.send("\x1b[C")
+            sess.wait_for("No local port forwards")
+            sess.wait_for("[Left/Right Section]")
+            sess.send("a")
+            sess.wait_for("Add local port forward")
+            sess.wait_for("Host port")
+            sess.send("18080")
+            sess.send("\t")
+            sess.send("\x15")
+            sess.send("127.0.0.1")
+            sess.send("\t")
+            sess.send("8000")
+            sess.send("\r")
+            sess.wait_for("port forward added")
+            time.sleep(0.7)
+            body = strip_ansi(sess.raw.decode("utf-8", "replace"))
+            if "127.0.0.1:18080 -> 127.0.0.1:8000" not in body:
+                raise AssertionError("new port forward not shown:\n" + body[-3000:])
+            policy_path = os.path.join(data_root, "smoke", "policy.json")
+            with open(policy_path, encoding="utf-8") as policy_file:
+                saved_policy = json.load(policy_file)
+            if len(saved_policy.get("port_forwards", [])) != 1:
+                raise AssertionError("port forward was not persisted: " + repr(saved_policy))
+
+            sess.send("\r")
+            sess.wait_for("Edit local port forward")
+            sess.wait_for("18080")
+            sess.send("\t")
+            sess.send("\t")
+            sess.send("\x15")
+            sess.send("8001")
+            sess.send("\r")
+            sess.wait_for("port forward updated")
+            time.sleep(0.7)
+            body = strip_ansi(sess.raw.decode("utf-8", "replace"))
+            if "127.0.0.1:18080 -> 127.0.0.1:8001" not in body:
+                raise AssertionError("edited port forward not shown:\n" + body[-3000:])
+
+            sess.send("d")
+            sess.wait_for("Remove local port forward")
+            sess.send("\r")
+            sess.wait_for("cancelled")
+            sess.send("d")
+            sess.wait_for("Remove local port forward")
+            sess.send("y")
+            sess.wait_for("port forward removed")
+            sess.send("\x1b")
+            sess.wait_for("Instance manager")
+            # Reopen Network through the manager to continue resize coverage.
+            sess.send("e")
+            sess.wait_for("No network rules")
 
             # Resize and ensure the screen remains responsive.
             sess.resize(60, 16)

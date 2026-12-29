@@ -238,7 +238,12 @@ does not rely on color alone and works at 80x24 with keyboard only.
 
 **Network**
 
-- Rows: action (`allow`/`deny`), kind (`host`/`network`), target, ports,
+The tab has two visible sections: **Firewall** for outbound rules and **Local
+port forwards** for host-to-guest TCP mappings. Use `Left`/`Right` to switch
+sections; `Tab`/`Shift+Tab` still switch the five main tabs. `Escape` exits
+the policy editor directly to the manager from either section.
+
+- **Firewall** rows: action (`allow`/`deny`), kind (`host`/`network`), target, ports,
   active-flow count, and state/error.
 - `Enter`: edit the selected rule in the same form, prefilled with its action,
   kind, target, and ports; `Enter` submits the update and `Escape` cancels.
@@ -275,6 +280,12 @@ does not rely on color alone and works at 80x24 with keyboard only.
   `172.17.0.0/16`; use `172.16.0.0/12` to cover both.
 - `d`: remove the selected rule after confirmation; removal closes active
   flows no longer allowed by the current policy.
+- **Local port forwards** maps a host loopback port to a guest TCP endpoint, for example
+  `127.0.0.1:18080 -> 127.0.0.1:8000` for a local MCP server. Press `a` to add,
+  `Enter` to edit, and `d` to remove after confirmation. The host port must be
+  unique; the guest address defaults to `127.0.0.1` and accepts IPv4 addresses.
+  While the VM is running, listeners and active connections are reconciled
+  live; stopping the VM closes them. Saved forwards are pending until start.
 
 **USB**
 
@@ -457,6 +468,12 @@ Re-plug the device if it was already attached.
   or certificate installation is performed. DNS answers A queries when a host
   allow or network allow makes the destination potentially reachable (TTL
   capped at 60 s) and returns addresses permitted by host/network coverage.
+  Local port forwards are separate host-side TCP listeners managed through
+  the instance SSH transport. Each binds only `127.0.0.1:<host_port>` and
+  forwards accepted connections to `<guest_address>:<guest_port>` inside the
+   VM. They are persisted in `policy.json` and presets/manifests. The forwarding
+   configuration is independent of outbound network-rule precedence; normal
+   guest networking and QEMU restrictions still apply to non-loopback targets.
 - **Only TCP is proxied:** non-loopback UDP and ICMP are denied; an allowed UDP
   service is not supported by the policy model.
 - **IPv4-only guest:** `ipv6.disable=1` is on the guest kernel command line;

@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	MaxShares     = 16
-	MaxNetRules   = 256
-	MaxUSBRules   = 8
-	PolicyVersion = 1
+	MaxShares       = 16
+	MaxNetRules     = 256
+	MaxPortForwards = 32
+	MaxUSBRules     = 8
+	PolicyVersion   = 1
 
 	CWDSource     = "cwd"
 	FullPortFirst = 0
@@ -69,6 +70,16 @@ type NetworkRule struct {
 	PortRanges []PortRange   `json:"port_ranges,omitempty"`
 }
 
+// PortForward maps a host loopback TCP port to a TCP endpoint inside the VM.
+// GuestAddress defaults to 127.0.0.1 when empty; the host side is always a
+// loopback listener managed by the supervisor's engine.
+type PortForward struct {
+	ID           string `json:"id" yaml:"id"`
+	HostPort     int    `json:"host_port" yaml:"host_port"`
+	GuestAddress string `json:"guest_address,omitempty" yaml:"guest_address,omitempty"`
+	GuestPort    int    `json:"guest_port" yaml:"guest_port"`
+}
+
 type USBRule struct {
 	ID      string `json:"id"`
 	Vendor  string `json:"vendor"`
@@ -78,15 +89,16 @@ type USBRule struct {
 }
 
 type Policy struct {
-	Version    int           `json:"version"`
-	Generation uint64        `json:"generation"`
-	Shares     []Share       `json:"shares"`
-	Network    []NetworkRule `json:"network"`
-	USB        []USBRule     `json:"usb"`
+	Version      int           `json:"version"`
+	Generation   uint64        `json:"generation"`
+	Shares       []Share       `json:"shares"`
+	Network      []NetworkRule `json:"network"`
+	USB          []USBRule     `json:"usb"`
+	PortForwards []PortForward `json:"port_forwards,omitempty"`
 }
 
 func Empty() Policy {
-	return Policy{Version: PolicyVersion, Shares: []Share{}, Network: []NetworkRule{}, USB: []USBRule{}}
+	return Policy{Version: PolicyVersion, Shares: []Share{}, Network: []NetworkRule{}, USB: []USBRule{}, PortForwards: []PortForward{}}
 }
 
 func (p Policy) Clone() Policy {
@@ -99,6 +111,7 @@ func (p Policy) Clone() Policy {
 		q.Network[i] = r
 	}
 	q.USB = append([]USBRule(nil), p.USB...)
+	q.PortForwards = append([]PortForward(nil), p.PortForwards...)
 	return q
 }
 
@@ -114,6 +127,9 @@ func Normalize(p Policy) (Policy, error) {
 	if p.USB == nil {
 		p.USB = []USBRule{}
 	}
+	if p.PortForwards == nil {
+		p.PortForwards = []PortForward{}
+	}
 	if len(p.Shares) > MaxShares {
 		return p, fmt.Errorf("too many shares: %d > %d", len(p.Shares), MaxShares)
 	}
@@ -122,6 +138,9 @@ func Normalize(p Policy) (Policy, error) {
 	}
 	if len(p.USB) > MaxUSBRules {
 		return p, fmt.Errorf("too many USB rules: %d > %d", len(p.USB), MaxUSBRules)
+	}
+	if len(p.PortForwards) > MaxPortForwards {
+		return p, fmt.Errorf("too many port forwards: %d > %d", len(p.PortForwards), MaxPortForwards)
 	}
 
 	shareNames := map[string]bool{}
@@ -178,6 +197,28 @@ func Normalize(p Policy) (Policy, error) {
 	}
 	sort.Slice(usb, func(i, j int) bool { return usb[i].ID < usb[j].ID })
 	p.USB = usb
+
+	forwardSeen := map[string]bool{}
+	forwardHostPorts := map[int]bool{}
+	forwards := make([]PortForward, 0, len(p.PortForwards))
+	for _, f := range p.PortForwards {
+		nf, err := NormalizePortForward(f)
+		if err != nil {
+			return p, err
+		}
+		key := nf.semanticKey()
+		if forwardSeen[key] {
+			return p, fmt.Errorf("duplicate port forward %s", key)
+		}
+		if forwardHostPorts[nf.HostPort] {
+			return p, fmt.Errorf("duplicate forwarded host port %d", nf.HostPort)
+		}
+		forwardSeen[key] = true
+		forwardHostPorts[nf.HostPort] = true
+		forwards = append(forwards, nf)
+	}
+	sort.Slice(forwards, func(i, j int) bool { return forwards[i].ID < forwards[j].ID })
+	p.PortForwards = forwards
 	return p, nil
 }
 
@@ -288,6 +329,39 @@ func NormalizeNetworkRule(r NetworkRule) (NetworkRule, error) {
 	}
 	r.ID = "net-" + shortHash(r.semanticKey())
 	return r, nil
+}
+
+func NormalizePortForward(f PortForward) (PortForward, error) {
+	if f.HostPort < 1 || f.HostPort > FullPortLast {
+		return f, fmt.Errorf("invalid host port %d (use 1-65535)", f.HostPort)
+	}
+	if f.GuestPort < 1 || f.GuestPort > FullPortLast {
+		return f, fmt.Errorf("invalid guest port %d (use 1-65535)", f.GuestPort)
+	}
+	address := strings.TrimSpace(f.GuestAddress)
+	if address == "" {
+		address = "127.0.0.1"
+	}
+	addr, err := netip.ParseAddr(address)
+	if err != nil || !addr.Is4() {
+		return f, fmt.Errorf("guest address must be an IPv4 address: %q", f.GuestAddress)
+	}
+	f.GuestAddress = addr.Unmap().String()
+	f.ID = "fwd-" + shortHash(f.semanticKey())
+	return f, nil
+}
+
+func (f PortForward) semanticKey() string {
+	return fmt.Sprintf("host=%d|guest=%s:%d", f.HostPort, f.GuestAddress, f.GuestPort)
+}
+
+func (f PortForward) String() string {
+	return fmt.Sprintf("127.0.0.1:%d -> %s:%d", f.HostPort, f.GuestAddress, f.GuestPort)
+}
+
+// SamePortForward compares semantic content, ignoring the derived stable ID.
+func SamePortForward(a, b PortForward) bool {
+	return a.HostPort == b.HostPort && a.GuestAddress == b.GuestAddress && a.GuestPort == b.GuestPort
 }
 
 func NormalizeHost(h string) (string, error) {
@@ -954,6 +1028,84 @@ func RemoveNetworkRule(p *Policy, id string) (Policy, bool, error) {
 	return out, true, nil
 }
 
+// AddPortForward appends one forward unless an equivalent canonical forward exists.
+func AddPortForward(p *Policy, f PortForward) (Policy, bool, error) {
+	nf, err := NormalizePortForward(f)
+	if err != nil {
+		return *p, false, err
+	}
+	candidate := p.Clone()
+	for _, existing := range candidate.PortForwards {
+		if existing.HostPort == nf.HostPort {
+			if existing.semanticKey() == nf.semanticKey() {
+				return *p, false, nil
+			}
+			return *p, false, fmt.Errorf("host port %d is already forwarded", nf.HostPort)
+		}
+	}
+	candidate.PortForwards = append(candidate.PortForwards, nf)
+	out, err := Normalize(candidate)
+	if err != nil {
+		return *p, false, err
+	}
+	out.Generation = p.Generation + 1
+	return out, true, nil
+}
+
+// UpdatePortForward replaces the forward identified by id.
+func UpdatePortForward(p *Policy, id string, f PortForward) (Policy, bool, error) {
+	nf, err := NormalizePortForward(f)
+	if err != nil {
+		return *p, false, err
+	}
+	idx := -1
+	for i, existing := range p.PortForwards {
+		if existing.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return *p, false, fmt.Errorf("port forward %q not found", id)
+	}
+	if p.PortForwards[idx].semanticKey() == nf.semanticKey() {
+		return *p, false, nil
+	}
+	for i, existing := range p.PortForwards {
+		if i != idx && existing.HostPort == nf.HostPort {
+			return *p, false, fmt.Errorf("host port %d is already forwarded", nf.HostPort)
+		}
+	}
+	candidate := p.Clone()
+	candidate.PortForwards[idx] = nf
+	out, err := Normalize(candidate)
+	if err != nil {
+		return *p, false, err
+	}
+	out.Generation = p.Generation + 1
+	return out, true, nil
+}
+
+// RemovePortForward removes one forward by ID.
+func RemovePortForward(p *Policy, id string) (Policy, bool, error) {
+	out := p.Clone()
+	found := false
+	kept := out.PortForwards[:0]
+	for _, f := range out.PortForwards {
+		if f.ID == id {
+			found = true
+			continue
+		}
+		kept = append(kept, f)
+	}
+	if !found {
+		return *p, false, fmt.Errorf("port forward %q not found", id)
+	}
+	out.PortForwards = kept
+	out.Generation = p.Generation + 1
+	return out, true, nil
+}
+
 func AddShare(p *Policy, s Share) (Policy, error) {
 	if len(p.Shares) >= MaxShares {
 		return *p, fmt.Errorf("share limit reached (%d)", MaxShares)
@@ -1120,7 +1272,7 @@ func ValidateAll(p Policy) error {
 	if p.Generation == 0 {
 		return errors.New("policy generation must be positive")
 	}
-	if len(p.Shares) > MaxShares || len(p.Network) > MaxNetRules || len(p.USB) > MaxUSBRules {
+	if len(p.Shares) > MaxShares || len(p.Network) > MaxNetRules || len(p.USB) > MaxUSBRules || len(p.PortForwards) > MaxPortForwards {
 		return errors.New("policy exceeds limits")
 	}
 	names := map[string]bool{}
@@ -1153,6 +1305,16 @@ func ValidateAll(p Policy) error {
 		if !hex4Re.MatchString(r.Vendor) || !hex4Re.MatchString(r.Product) || (r.Serial == "" && r.Port == "") {
 			return errors.New("invalid USB rule")
 		}
+	}
+	hostPorts := map[int]bool{}
+	for _, f := range p.PortForwards {
+		if _, err := NormalizePortForward(f); err != nil {
+			return errors.New("invalid port forward: " + err.Error())
+		}
+		if hostPorts[f.HostPort] {
+			return errors.New("duplicate forwarded host port")
+		}
+		hostPorts[f.HostPort] = true
 	}
 	return nil
 }
