@@ -215,7 +215,7 @@ func (b *dirBrowser) render(width, rows int, focused bool) []string {
 	for i := start; i < end; i++ {
 		name := truncateLine(b.entries[i].Name, maxName)
 		if i == b.sel {
-			plain := "› " + iconFiles + " " + name
+			plain := "> " + iconFiles + " " + name
 			if focused {
 				out = append(out, highlightRow(plain, width))
 			} else {

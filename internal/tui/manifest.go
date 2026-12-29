@@ -145,6 +145,9 @@ func (m *manifestExportModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case "tab":
 			m.focus = 0
 			return nil
+		case "shift+tab":
+			m.focus = 1
+			return nil
 		}
 		var cmd tea.Cmd
 		m.path, cmd = m.path.Update(msg)
@@ -179,10 +182,10 @@ func (m *manifestExportModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	case "down", "j":
-		if m.focus == 1 {
-			m.presetSel = clampIndex(m.presetSel+1, len(m.presets))
-		} else {
+		if m.focus == 0 {
 			m.profileSel = clampIndex(m.profileSel+1, len(m.profiles))
+		} else {
+			m.presetSel = clampIndex(m.presetSel+1, len(m.presets))
 		}
 		return nil
 	case "enter":
@@ -335,7 +338,7 @@ func (m *manifestExportModel) sectionBody(title string, rows []string, sel int, 
 		budget = 2
 	}
 	if len(rows) == 0 {
-		return append(out, styleHint.Render("  (none)"))
+		return append(out, styleHint.Render("  (none; choose another list or return with Esc)"))
 	}
 	sel = clampIndex(sel, len(rows))
 	rowsCap := budget - 1

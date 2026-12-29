@@ -859,6 +859,9 @@ func (m *managerModel) view() string {
 	width, height := defaultSize(m.width, m.height)
 	innerWidth := frameInnerWidth(width)
 	listMode := false
+	status := m.managerStatusLines(innerWidth, listMode)
+	actions := m.managerActionButtons()
+	capacity := menuBodyRows(width, height, nil, status, actions)
 
 	var body []string
 	switch {
@@ -868,18 +871,15 @@ func (m *managerModel) view() string {
 		body = m.confirm.render(innerWidth)
 	case m.form != nil:
 		m.form.setWidth(innerWidth)
-		body = m.form.render(innerWidth, m.dataRoot)
+		body = m.form.render(innerWidth, capacity, m.dataRoot)
 	case m.profileForm != nil:
 		m.profileForm.setWidth(innerWidth)
-		body = m.profileForm.render(innerWidth)
+		body = m.profileForm.render(innerWidth, capacity)
 	default:
 		listMode = true
 	}
 
-	status := m.managerStatusLines(innerWidth, listMode)
-	actions := m.managerActionButtons()
 	if listMode {
-		capacity := menuBodyRows(width, height, nil, status, actions)
 		body = m.managerListBody(innerWidth, capacity)
 	}
 	title := styleIconNeon.Render(iconMonitor) + " " +
@@ -891,6 +891,11 @@ func (m *managerModel) view() string {
 
 func (m *managerModel) managerStatusLines(width int, includeSelected bool) []string {
 	var lines []string
+	for name, active := range m.busy {
+		if active {
+			lines = append(lines, wrapStyled("request in progress: "+name, width, styleStatus)...)
+		}
+	}
 	if includeSelected {
 		if row, ok := m.selectedRow(); ok {
 			spec := row.spec
@@ -898,7 +903,7 @@ func (m *managerModel) managerStatusLines(width int, includeSelected bool) []str
 			if ompConfig == "" {
 				ompConfig = "image-default"
 			}
-			lines = append(lines, wrapStyled(fmt.Sprintf("» selected %s: %d MiB, %d vCPU, %d GiB, image=%s, omp-config=%s",
+			lines = append(lines, wrapStyled(fmt.Sprintf("> selected %s: %d MiB, %d vCPU, %d GiB, image=%s, omp-config=%s",
 				spec.Name, spec.MemoryMiB, spec.VCPUs, spec.DiskGiB, spec.BaseImage, ompConfig), width, styleInfo)...)
 			if row.rowErr != "" {
 				lines = append(lines, wrapStyled("✖ "+row.rowErr, width, styleError)...)

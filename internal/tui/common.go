@@ -34,18 +34,18 @@ const (
 	colorLavender = "#b4befe"
 )
 
-const (
-	// Nerd Font glyphs (Font Awesome range): single-cell, monochrome icons
-	// whose color comes from the ANSI foreground style.
-	iconMonitor   = "\uf108" // nf-fa-desktop
-	iconSatellite = "\uf1de" // nf-fa-sliders (policy)
-	iconFiles     = "\uf07b" // nf-fa-folder
-	iconNetwork   = "\uf0ac" // nf-fa-globe
-	iconUSB       = "\uf1e6" // nf-fa-plug
-	iconStatus    = "\uf080" // nf-fa-bar-chart
-	iconPreset    = "\uf02e" // nf-fa-bookmark
-	iconChevron   = "\uf054" // nf-fa-chevron-right
-	iconBolt      = "\uf0e7" // nf-fa-bolt
+var (
+	// Nerd Font glyphs are decorative. OMPBOX_TUI_ASCII selects readable ASCII
+	// fallbacks for terminals without a patched font.
+	iconMonitor   = glyph("\uf108", "[VM]")
+	iconSatellite = glyph("\uf1de", "[POL]")
+	iconFiles     = glyph("\uf07b", "[DIR]")
+	iconNetwork   = glyph("\uf0ac", "[NET]")
+	iconUSB       = glyph("\uf1e6", "[USB]")
+	iconStatus    = glyph("\uf080", "[ST]")
+	iconPreset    = glyph("\uf02e", "[PR]")
+	iconChevron   = glyph("\uf054", ">")
+	iconBolt      = glyph("\uf0e7", "*")
 )
 
 var (
@@ -158,16 +158,16 @@ func newConfirm(kind confirmKind, title string, lines ...string) *confirmState {
 }
 
 func (c *confirmState) render(width int) []string {
-	out := []string{styleAccent.Render("» ") + styleTitle.Render(c.title), ""}
+	out := []string{styleAccent.Render("> ") + styleTitle.Render(c.title), ""}
 	for _, line := range c.lines {
 		out = append(out, wrapStyled(line, width, styleText)...)
 	}
 	out = append(out, "")
 	if c.yes {
-		out = append(out, "  "+styleOption.Render("  No  ")+"  "+styleSelected.Render(" › Yes ")+"    "+
+		out = append(out, "  "+styleOption.Render("  No  ")+"  "+styleSelected.Render(" > Yes ")+"    "+
 			styleHint.Render("[Enter confirms; n/Esc cancels]"))
 	} else {
-		out = append(out, "  "+styleSelected.Render(" › No ")+"  "+styleOption.Render("  Yes  ")+"    "+
+		out = append(out, "  "+styleSelected.Render(" > No ")+"  "+styleOption.Render("  Yes  ")+"    "+
 			styleHint.Render("[Enter cancels; choose Yes or press y to confirm]"))
 	}
 	return out
@@ -315,6 +315,7 @@ func renderActionButtons(width int, actions []actionButton) []string {
 	if width <= 0 || len(actions) == 0 {
 		return nil
 	}
+	actions = compactActionButtons(actions, width)
 	var lines []string
 	var current strings.Builder
 	currentWidth := 0
@@ -344,6 +345,33 @@ func renderActionButtons(width int, actions []actionButton) []string {
 		lines = append(lines, current.String())
 	}
 	return lines
+}
+
+func compactActionButtons(actions []actionButton, width int) []actionButton {
+	if width >= 60 || len(actions) <= 5 {
+		return actions
+	}
+	allowed := map[string]bool{
+		"Up/Down": true, "Enter": true, "Tab": true, "Shift+Tab": true,
+		"Left/Right": true, "Tab/Shift+Tab": true, "n": true, "a": true, "e": true, "s": true,
+	}
+	essential := make([]actionButton, 0, 4)
+	selected := make([]actionButton, 0, 5)
+	for _, action := range actions {
+		if action.Key == "?" || action.Key == "q" || action.Key == "Ctrl+C" || action.Key == "Esc" || action.Key == "n/Esc" {
+			essential = append(essential, action)
+			continue
+		}
+		if allowed[action.Key] {
+			selected = append(selected, action)
+		}
+	}
+	if len(selected)+len(essential) > 5 {
+		selected = selected[:max(0, 5-len(essential))]
+	}
+	out := append([]actionButton{}, selected...)
+	out = append(out, essential...)
+	return out
 }
 
 func frameInnerWidth(width int) int {

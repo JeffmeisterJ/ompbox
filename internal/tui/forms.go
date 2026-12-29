@@ -30,10 +30,21 @@ func renderFormField(focused bool, label, value string) string {
 	marker := " "
 	labelStyle := styleFieldLabel
 	if focused {
-		marker = styleAccent.Render("›")
+		marker = styleAccent.Render(">")
 		labelStyle = styleFieldFocus
 	}
 	return marker + " " + labelStyle.Render(padRight(label, 12)) + " " + value
+}
+
+func formRenderCapacity(rows int) int {
+	if rows <= 0 {
+		return 24
+	}
+	return rows
+}
+
+func compactFormHints(rows int) bool {
+	return rows < 12
 }
 
 func appendHintLines(lines []string, width int, notes ...string) []string {
@@ -208,7 +219,8 @@ func (f *newInstanceForm) updateFocused(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-func (f *newInstanceForm) render(width int, dataRoot string) []string {
+func (f *newInstanceForm) render(width, rows int, dataRoot string) []string {
+	rows = formRenderCapacity(rows)
 	lines := []string{styleTitle.Render("New instance"), ""}
 	presetName := "(none)"
 	presetDesc := ""
@@ -240,9 +252,9 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 		lines = append(lines, wrapStyled("  OMP profile: "+ompDesc, width, styleHint)...)
 	}
 	lines = appendHintLines(lines, width,
+		"Guest image: "+paths.GuestImage(dataRoot),
 		"Name must match [a-z0-9][a-z0-9_-]{0,31}; default is the next free sandbox name.",
 		"Defaults: 4096 MiB RAM, 2 vCPUs, 20 GiB disk, offline policy.",
-		"Guest image: "+paths.GuestImage(dataRoot),
 	)
 	if f.presetsErr != "" {
 		lines = append(lines, wrapStyled("! presets: "+f.presetsErr, width, styleError)...)
@@ -257,7 +269,10 @@ func (f *newInstanceForm) render(width int, dataRoot string) []string {
 		lines = append(lines, "")
 		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
 	}
-	return wrapPlainLines(lines, width)
+	if len(lines) <= rows {
+		return wrapPlainLines(lines, width)
+	}
+	return wrapPlainLines(fitFormLines(lines, rows, f.err), width)
 }
 
 // ---------------------------------------------------------------------------
@@ -376,9 +391,7 @@ func shareNameFromSource(source string) string {
 }
 
 func (f *shareForm) render(width, rows int) []string {
-	if rows <= 0 {
-		rows = 24
-	}
+	rows = formRenderCapacity(rows)
 	modeValue := styleInputText.Render(string(f.mode)) + "   " + styleHint.Render("(Ctrl+T toggles)")
 	if f.focus == 2 {
 		modeValue = styleInputText.Render(string(f.mode)) + "   " + styleHint.Render("(space/Left/Right/Ctrl+T toggles)")
@@ -423,6 +436,9 @@ func (f *shareForm) render(width, rows int) []string {
 		"Tab uses source; Enter on Name or Mode adds the share. cwd resolves to the supervisor working directory.",
 		"Guest path /mnt/omp/<name>; read-only and generated name by default.",
 	)
+	if compactFormHints(rows) && f.err != "" {
+		hints = nil
+	}
 	remaining := rows - len(lines)
 	if remaining > 0 && len(hints) > 0 {
 		if remaining >= 2 {
@@ -541,7 +557,8 @@ func (f *networkForm) moveFocus(delta int) tea.Cmd {
 	return nil
 }
 
-func (f *networkForm) render(width int) []string {
+func (f *networkForm) render(width, rows int) []string {
+	rows = formRenderCapacity(rows)
 	action := "Allow"
 	if f.action == policy.NetworkDeny {
 		action = "Deny"
@@ -571,16 +588,14 @@ func (f *networkForm) render(width int) []string {
 		portsLine,
 		"",
 	}
-	lines = appendHintLines(lines, width,
-		examples,
-		"Precedence: host rules override network rules; within each layer deny beats allow.",
-		"Unmatched traffic is denied. Ports: comma/space separated ports or ranges (0-65535); blank = 0-65535. Default: allow, host.",
-	)
-	if f.err != "" {
-		lines = append(lines, "")
-		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
+	if !compactFormHints(rows) {
+		lines = appendHintLines(lines, width,
+			examples,
+			"Precedence: host rules override network rules; within each layer deny beats allow.",
+			"Unmatched traffic is denied. Ports: comma/space separated ports or ranges (0-65535); blank = 0-65535. Default: allow, host.",
+		)
 	}
-	return wrapPlainLines(lines, width)
+	return wrapPlainLines(fitFormLines(lines, rows, f.err), width)
 }
 
 // parseNewInstanceValues parses and validates the New form's numeric fields.

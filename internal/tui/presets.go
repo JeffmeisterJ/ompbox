@@ -59,7 +59,8 @@ func (f *presetForm) moveFocus(delta int) tea.Cmd {
 	return f.description.Focus()
 }
 
-func (f *presetForm) render(width int, current policy.Policy) []string {
+func (f *presetForm) render(width int, current policy.Policy, rows int) []string {
+	rows = formRenderCapacity(rows)
 	lines := []string{
 		styleTitle.Render("Save policy as preset"),
 		"",
@@ -67,17 +68,15 @@ func (f *presetForm) render(width int, current policy.Policy) []string {
 		renderFormField(f.focus == 1, "Description", f.description.View()),
 		"",
 	}
-	lines = appendHintLines(lines, width,
-		fmt.Sprintf("Saves current policy: %d share(s), %d network rule(s), %d port forward(s), %d USB rule(s).",
-			len(current.Shares), len(current.Network), len(current.PortForwards), len(current.USB)),
-		"Preset name: [a-z0-9][a-z0-9_-]{0,31}.",
-		"Saved with your config in presets.json; share paths are kept and checked on apply.",
-	)
-	if f.err != "" {
-		lines = append(lines, "")
-		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
+	if !compactFormHints(rows) {
+		lines = appendHintLines(lines, width,
+			fmt.Sprintf("Saves current policy: %d share(s), %d network rule(s), %d port forward(s), %d USB rule(s).",
+				len(current.Shares), len(current.Network), len(current.PortForwards), len(current.USB)),
+			"Preset name: [a-z0-9][a-z0-9_-]{0,31}.",
+			"Saved with your config in presets.json; share paths are kept and checked on apply.",
+		)
 	}
-	return wrapPlainLines(lines, width)
+	return wrapPlainLines(fitFormLines(lines, rows, f.err), width)
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +314,7 @@ func (m *policyModel) presetsBody(width, capacity int) []string {
 	}
 	presets := m.presets
 	if len(presets) == 0 {
-		lines = append(lines, styleHint.Render("No presets available."))
+		lines = append(lines, styleHint.Render("No presets available. Press s to save the current policy."))
 		return lines
 	}
 	m.presetSel = clampIndex(m.presetSel, len(presets))

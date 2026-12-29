@@ -44,6 +44,7 @@ type policyModel struct {
 	networkSection int // 0 Firewall, 1 Local port forwards
 	usbSel         int
 	statusScroll   int
+	statusDetails  bool
 
 	snapInFlight    bool
 	usbScanInFlight bool
@@ -522,6 +523,10 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case 3:
 		switch key {
+		case "d":
+			m.statusDetails = !m.statusDetails
+			m.statusScroll = 0
+			return nil
 		case "up", "k":
 			if m.statusScroll > 0 {
 				m.statusScroll--
@@ -652,7 +657,10 @@ func (m *policyModel) openShareForm() tea.Cmd {
 func (m *policyModel) handleFSFormKey(msg tea.KeyMsg) tea.Cmd {
 	f := m.fsForm
 	key := msg.String()
-	if key == "q" && f.focus != 1 {
+	if formQuitKey(key, f.focus == 1) {
+		return m.quit()
+	}
+	if key == "ctrl+c" {
 		return m.quit()
 	}
 	switch key {
@@ -941,7 +949,10 @@ func (m *policyModel) openEditNetworkForm() tea.Cmd {
 func (m *policyModel) handleNetFormKey(msg tea.KeyMsg) tea.Cmd {
 	f := m.netForm
 	key := msg.String()
-	if key == "q" && f.focus < 2 {
+	if formQuitKey(key, f.focus >= 2) {
+		return m.quit()
+	}
+	if key == "ctrl+c" {
 		return m.quit()
 	}
 	switch key {
@@ -1450,13 +1461,13 @@ func (m *policyModel) view() string {
 		body = m.fsForm.render(innerWidth, capacity)
 	case m.netForm != nil:
 		m.netForm.setWidth(innerWidth)
-		body = m.netForm.render(innerWidth)
+		body = m.netForm.render(innerWidth, capacity)
 	case m.forwardForm != nil:
 		m.forwardForm.setWidth(innerWidth)
-		body = m.forwardForm.render(innerWidth)
+		body = m.forwardForm.render(innerWidth, capacity)
 	case m.presetForm != nil:
 		m.presetForm.setWidth(innerWidth)
-		body = m.presetForm.render(innerWidth, m.snapshot.Policy)
+		body = m.presetForm.render(innerWidth, m.snapshot.Policy, capacity)
 	default:
 		switch m.tab {
 		case 0:
@@ -1512,42 +1523,62 @@ func (m *policyModel) frameTitle() string {
 }
 
 func (m *policyModel) tabBar() []string {
+	width := frameInnerWidth(m.width)
+	if width <= 0 {
+		width = 76
+	}
 	type tabSpec struct {
-		icon  string
 		label string
+		short string
+		icon  string
 		style lipgloss.Style
 	}
 	tabs := []tabSpec{
-		{iconFiles, "Filesystem", styleIconCyan},
-		{iconNetwork, "Network", styleIconAmber},
-		{iconUSB, "USB", styleIconMagenta},
-		{iconStatus, "Status", styleIconNeon},
-		{iconPreset, "Presets", styleIconLavender},
+		{label: "Filesystem", short: "FS", icon: iconFiles, style: styleIconCyan},
+		{label: "Network", short: "Net", icon: iconNetwork, style: styleIconAmber},
+		{label: "USB", short: "USB", icon: iconUSB, style: styleIconMagenta},
+		{label: "Status", short: "Status", icon: iconStatus, style: styleIconNeon},
+		{label: "Presets", short: "Presets", icon: iconPreset, style: styleIconLavender},
 	}
 	busyByTab := []string{"fs", "net", "usb", "vm", "preset"}
-	parts := make([]string, 5)
-	anyBusy := false
-	for i := range 5 {
-		tab := tabs[i]
+	parts := make([]string, 0, len(tabs))
+	for i, tab := range tabs {
 		busyMark := ""
 		if m.busy[busyByTab[i]] {
 			busyMark = "*"
-			anyBusy = true
 		}
+		label := tab.short
+		if width >= 64 && i == m.tab {
+			label = tab.label
+		}
+		marker := " "
+		style := styleTabInactive
 		if i == m.tab {
-			part := fmt.Sprintf("▸ %d %s %s%s", i+1, tab.icon, tab.label, busyMark)
-			parts[i] = styleTabActive.Render(" " + part + " ")
-		} else {
-			parts[i] = styleTabInactive.Render(fmt.Sprintf(" %d ", i+1)) +
-				tab.style.Render(tab.icon) +
-				styleTabInactive.Render(" "+tab.label+busyMark+" ")
+			marker = ">"
+			style = styleTabActive
+		}
+		part := fmt.Sprintf("%s%d ", marker, i+1) + tab.style.Render(tab.icon) + style.Render(label+busyMark)
+		parts = append(parts, part)
+	}
+	if width < 64 {
+		// At narrow widths, use the numeric shortcuts directly. This keeps all
+		// five destinations visible without relying on truncated labels.
+		parts = nil
+		for i := range tabs {
+			busyMark := ""
+			if m.busy[busyByTab[i]] {
+				busyMark = "*"
+			}
+			marker := " "
+			style := styleTabInactive
+			if i == m.tab {
+				marker = ">"
+				style = styleTabActive
+			}
+			parts = append(parts, style.Render(fmt.Sprintf("%s%d%s", marker, i+1, busyMark)))
 		}
 	}
-	tabLine := strings.Join(parts, " ")
-	if anyBusy {
-		tabLine += " " + styleStatus.Render("(*=request in progress)")
-	}
-	return []string{tabLine}
+	return []string{strings.Join(parts, " ")}
 }
 
 func (m *policyModel) actionButtons() []actionButton {
@@ -1726,6 +1757,9 @@ func (m *policyModel) actionButtons() []actionButton {
 
 func (m *policyModel) bottomLines(width int) []string {
 	var lines []string
+	if busy := busyStatusLine(m.busy); busy != "" {
+		lines = append(lines, wrapStyled(busy, width, styleStatus)...)
+	}
 	if m.statusMsg != "" {
 		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
 	}
@@ -2036,25 +2070,31 @@ func (m *policyModel) statusLines(width int) []string {
 		return []string{"Waiting for policy supervisor snapshot ..."}
 	}
 	snap := &m.snapshot
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Instance: %s  memory=%d MiB  vCPUs=%d  disk=%d GiB",
-		snap.Instance.Name, snap.Instance.MemoryMiB, snap.Instance.VCPUs, snap.Instance.DiskGiB))
-	lines = append(lines, fmt.Sprintf("VM state: %s  supervisor PID=%d  QEMU PID=%d  uptime=%s  reconciled=%v",
-		snap.VMState, snap.SupervisorPID, snap.QemuPID, formatUptime(snap.UptimeSeconds), snap.Reconciled))
-	lines = append(lines, fmt.Sprintf("Policy generation: %d  active flows: %d", snap.Generation, snap.ActiveFlows))
+	lines := []string{
+		styleSection.Render("Status summary (d toggles details)"),
+		fmt.Sprintf("Instance: %s  VM: %s  uptime: %s", snap.Instance.Name, snap.VMState, formatUptime(snap.UptimeSeconds)),
+		fmt.Sprintf("Resources: %d MiB  %d vCPU  %d GiB disk", snap.Instance.MemoryMiB, snap.Instance.VCPUs, snap.Instance.DiskGiB),
+		fmt.Sprintf("Policy generation: %d  active flows: %d  errors: %d", snap.Generation, snap.ActiveFlows, snapshotErrorCount(*snap)),
+		fmt.Sprintf("Reconciled: %v  supervisor PID: %d  QEMU PID: %d", snap.Reconciled, snap.SupervisorPID, snap.QemuPID),
+	}
 	if snap.LastMutationAt != nil {
 		lines = append(lines, "Last mutation: "+snap.LastMutationAt.Format(time.RFC3339))
 	}
+	if strings.TrimSpace(snap.Error) != "" {
+		lines = append(lines, styleError.Render("Supervisor error: "+snap.Error))
+	}
+	if !m.statusDetails {
+		lines = append(lines, "", styleHint.Render("Press d for paths, item status, and supervisor events."))
+		return lines
+	}
 	lines = append(lines,
+		"", styleSection.Render("Paths and sockets:"),
 		"Instance dir: "+snap.InstanceDir,
 		"Runtime dir: "+snap.RuntimeDir,
 		"QMP socket: "+snap.QMPPath,
 		"Control socket: "+snap.ControlPath,
+		"", styleSection.Render("Item status:"),
 	)
-	if strings.TrimSpace(snap.Error) != "" {
-		lines = append(lines, "Supervisor error: "+snap.Error)
-	}
-	lines = append(lines, "", styleSection.Render("Item status:"))
 	if len(snap.Items) == 0 {
 		lines = append(lines, "  (none)")
 	}
@@ -2063,9 +2103,8 @@ func (m *policyModel) statusLines(width int) []string {
 		if label == "" {
 			label = it.ID
 		}
-		line := fmt.Sprintf("  [%s] %s desired=%q actual=%q state=%s flows=%d",
-			it.Kind, label, it.Desired, it.Actual, it.State, it.Flows)
-		lines = append(lines, line)
+		lines = append(lines, fmt.Sprintf("  [%s] %s desired=%q actual=%q state=%s flows=%d",
+			it.Kind, label, it.Desired, it.Actual, it.State, it.Flows))
 		if strings.TrimSpace(it.Error) != "" {
 			lines = append(lines, styleError.Render("      error: "+it.Error))
 		}
@@ -2133,7 +2172,7 @@ func policyHelpLines() []string {
 		"  Unmatched destinations are denied. d removes (confirm; closes affected flows).",
 		"USB:        Space authorize/revoke, r rescan; table refreshes each second",
 		"  HID/input and mounted-storage authorization always asks confirmation",
-		"Status:     s start/stop (stop confirms), o attach, PgUp/PgDn scroll",
+		"Status:     s start/stop (stop confirms), o attach, d toggle details, PgUp/PgDn scroll",
 		"            Ctrl-D during attach returns to TUI; running omp stays alive",
 		"Presets:    Up/Down select, Enter apply (confirm), s save current policy, d delete custom",
 		"            Built-in presets are compiled in; custom presets live in presets.json.",
@@ -2145,5 +2184,7 @@ func policyHelpLines() []string {
 		"Forms validate locally and reject invalid/duplicate entries before sending.",
 		"Errors stay visible in the status/error lines rather than disappearing.",
 		"The bottom action bar always lists context commands; (key label) means unavailable.",
+		"At narrow sizes, secondary commands remain available through their keys and Help.",
+		"Set OMPBOX_TUI_ASCII=1 for ASCII icon fallbacks.",
 	}
 }

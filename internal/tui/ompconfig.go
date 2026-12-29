@@ -74,7 +74,8 @@ func (f *ompProfileForm) updateFocused(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-func (f *ompProfileForm) render(width int) []string {
+func (f *ompProfileForm) render(width, rows int) []string {
+	rows = formRenderCapacity(rows)
 	lines := []string{
 		styleTitle.Render("Save sandbox OMP config as profile"),
 		"",
@@ -88,11 +89,7 @@ func (f *ompProfileForm) render(width int) []string {
 		"Saved in omp-profiles.json; the sandbox configs are not changed.",
 		"The profile can be selected when creating a new sandbox or exported from OMP Profiles.",
 	)
-	if f.err != "" {
-		lines = append(lines, "")
-		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
-	}
-	return wrapPlainLines(lines, width)
+	return wrapPlainLines(fitFormLines(lines, rows, f.err), width)
 }
 
 func suggestedOMPProfileName(base string, existing []store.OMPProfile) string {
@@ -209,7 +206,8 @@ func (f *ompExportForm) updateFocused(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-func (f *ompExportForm) render(width int) []string {
+func (f *ompExportForm) render(width, rows int) []string {
+	rows = formRenderCapacity(rows)
 	lines := []string{
 		styleTitle.Render("Export OMP profile"),
 		"",
@@ -228,11 +226,7 @@ func (f *ompExportForm) render(width int) []string {
 		hints = append(hints, "Tab switches between the config and models export paths.")
 	}
 	lines = appendHintLines(lines, width, hints...)
-	if f.err != "" {
-		lines = append(lines, "")
-		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
-	}
-	return wrapPlainLines(lines, width)
+	return wrapPlainLines(fitFormLines(lines, rows, f.err), width)
 }
 
 func expandExportPath(raw string) (string, error) {
@@ -535,7 +529,7 @@ func (m *ompProfilesModel) view() string {
 		body = m.confirm.render(innerWidth)
 	case m.exportForm != nil:
 		m.exportForm.setWidth(innerWidth)
-		body = m.exportForm.render(innerWidth)
+		body = m.exportForm.render(innerWidth, capacity)
 	default:
 		body = m.listBody(innerWidth, capacity)
 	}
@@ -593,8 +587,8 @@ func (m *ompProfilesModel) statusLines(width int) []string {
 func (m *ompProfilesModel) listBody(width, capacity int) []string {
 	if len(m.profiles) == 0 {
 		return []string{
-			styleHint.Render("No OMP profiles saved."),
-			styleHint.Render("In the instance manager, select a running sandbox and press c to save its OMP config."),
+			styleHint.Render("No OMP profiles saved. Press Esc to return to the manager."),
+			styleHint.Render("Select a running sandbox and press c to save its OMP config."),
 		}
 	}
 	m.selected = clampIndex(m.selected, len(m.profiles))

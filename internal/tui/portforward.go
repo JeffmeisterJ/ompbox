@@ -74,7 +74,8 @@ func (f *portForwardForm) moveFocus(delta int) tea.Cmd {
 	return f.inputAt(f.focus).Focus()
 }
 
-func (f *portForwardForm) render(width int) []string {
+func (f *portForwardForm) render(width, rows int) []string {
+	rows = formRenderCapacity(rows)
 	title := iconBolt + " Add local port forward"
 	if f.editID != "" {
 		title = iconBolt + " Edit local port forward"
@@ -87,16 +88,14 @@ func (f *portForwardForm) render(width int) []string {
 		renderFormField(f.focus == 2, "Guest port", f.guestPort.View()),
 		"",
 	}
-	lines = appendHintLines(lines, width,
-		"Host side always listens on 127.0.0.1; guest address is an IPv4 endpoint inside the VM.",
-		"Example: host 18080 -> guest 127.0.0.1:8000 for a local MCP server.",
-		"Enter submits; Escape cancels. The VM must be running for the listener to become active.",
-	)
-	if f.err != "" {
-		lines = append(lines, "")
-		lines = append(lines, wrapStyled("! "+f.err, width, styleError)...)
+	if !compactFormHints(rows) {
+		lines = appendHintLines(lines, width,
+			"Host side always listens on 127.0.0.1; guest address is an IPv4 endpoint inside the VM.",
+			"Example: host 18080 -> guest 127.0.0.1:8000 for a local MCP server.",
+			"Enter submits; Escape cancels. The VM must be running for the listener to become active.",
+		)
 	}
-	return wrapPlainLines(lines, width)
+	return wrapPlainLines(fitFormLines(lines, rows, f.err), width)
 }
 
 func (m *policyModel) openPortForwardForm() tea.Cmd {
@@ -331,7 +330,7 @@ func (m *policyModel) portForwardBody(width, capacity int) []string {
 		}
 		marker := " "
 		if i == m.forwardSel {
-			marker = iconChevron
+			marker = ">"
 		}
 		line := fmt.Sprintf("%s %s %s %s", marker, padRight(forward.String(), 40), padRight(state, 10), detail)
 		line = truncateLine(line, width)
