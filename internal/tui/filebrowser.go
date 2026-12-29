@@ -194,7 +194,7 @@ func (b *dirBrowser) render(width, rows int, focused bool) []string {
 	}
 	out := make([]string, 0, rows)
 	if b.err != "" {
-		out = append(out, styleError.Render("✖ "+truncateLine(b.err, max(1, width-2))))
+		out = append(out, styleError.Render(iconError+" "+truncateLine(b.err, max(1, width-2))))
 		if len(out) >= rows {
 			return out
 		}
@@ -215,7 +215,7 @@ func (b *dirBrowser) render(width, rows int, focused bool) []string {
 	for i := start; i < end; i++ {
 		name := truncateLine(b.entries[i].Name, maxName)
 		if i == b.sel {
-			plain := "› " + iconFiles + " " + name
+			plain := iconChevron + " " + iconFiles + " " + name
 			if focused {
 				out = append(out, highlightRow(plain, width))
 			} else {

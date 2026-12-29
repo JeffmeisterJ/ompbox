@@ -882,10 +882,7 @@ func (m *managerModel) view() string {
 		capacity := menuBodyRows(width, height, nil, status, actions)
 		body = m.managerListBody(innerWidth, capacity)
 	}
-	title := styleIconNeon.Render(iconMonitor) + " " +
-		styleBrand.Render("OMP//SANDBOX") +
-		styleTitleSep.Render(" › ") +
-		styleTitleBar.Render("Instance manager")
+	title := vaporwaveTitle(iconMonitor, styleIconNeon, "Instance manager")
 	return composeFramedMenu(width, height, title, nil, body, status, actions)
 }
 
@@ -898,24 +895,24 @@ func (m *managerModel) managerStatusLines(width int, includeSelected bool) []str
 			if ompConfig == "" {
 				ompConfig = "image-default"
 			}
-			lines = append(lines, wrapStyled(fmt.Sprintf("» selected %s: %d MiB, %d vCPU, %d GiB, image=%s, omp-config=%s",
+			lines = append(lines, wrapStyled(fmt.Sprintf(iconBolt+" selected %s: %d MiB, %d vCPU, %d GiB, image=%s, omp-config=%s",
 				spec.Name, spec.MemoryMiB, spec.VCPUs, spec.DiskGiB, spec.BaseImage, ompConfig), width, styleInfo)...)
 			if row.rowErr != "" {
-				lines = append(lines, wrapStyled("✖ "+row.rowErr, width, styleError)...)
+				lines = append(lines, wrapStyled(iconError+" "+row.rowErr, width, styleError)...)
 			}
 			if row.snap != nil && strings.TrimSpace(row.snap.Error) != "" {
-				lines = append(lines, wrapStyled("✖ supervisor: "+row.snap.Error, width, styleError)...)
+				lines = append(lines, wrapStyled(iconError+" supervisor: "+row.snap.Error, width, styleError)...)
 			}
 		}
 	}
 	if m.statusMsg != "" {
-		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
+		lines = append(lines, wrapStyled(iconInfo+" status: "+m.statusMsg, width, styleStatus)...)
 	}
 	if m.loadErr != "" {
-		lines = append(lines, wrapStyled("✖ list error: "+m.loadErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" list error: "+m.loadErr, width, styleError)...)
 	}
 	if m.actionErr != "" {
-		lines = append(lines, wrapStyled("✖ ERROR: "+m.actionErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" ERROR: "+m.actionErr, width, styleError)...)
 	}
 	return lines
 }

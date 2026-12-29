@@ -1447,10 +1447,7 @@ func (m *policyModel) frameTitle() string {
 	if errs > 0 {
 		errStyle = styleError
 	}
-	title := styleIconMagenta.Render(iconSatellite) + " " +
-		styleBrand.Render("OMP//SANDBOX") +
-		styleTitleSep.Render(" › ") +
-		styleTitleBar.Render(fmt.Sprintf("policy instance=%s", m.name)) + " " +
+	title := vaporwaveTitle(iconSatellite, styleIconMagenta, fmt.Sprintf("policy instance=%s", m.name)) + " " +
 		vmStyle.Render("vm="+vm) + " " +
 		styleHint.Render("gen="+gen) + " " +
 		errStyle.Render(fmt.Sprintf("errors=%d", errs))
@@ -1481,7 +1478,7 @@ func (m *policyModel) tabBar() []string {
 			anyBusy = true
 		}
 		if i == m.tab {
-			part := fmt.Sprintf("▸ %d %s %s%s", i+1, tab.icon, tab.label, busyMark)
+			part := fmt.Sprintf("%s %d %s %s%s", iconChevron, i+1, tab.icon, tab.label, busyMark)
 			parts[i] = styleTabActive.Render(" " + part + " ")
 		} else {
 			parts[i] = styleTabInactive.Render(fmt.Sprintf(" %d ", i+1)) +
@@ -1644,16 +1641,16 @@ func (m *policyModel) actionButtons() []actionButton {
 func (m *policyModel) bottomLines(width int) []string {
 	var lines []string
 	if m.statusMsg != "" {
-		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
+		lines = append(lines, wrapStyled(iconInfo+" status: "+m.statusMsg, width, styleStatus)...)
 	}
 	if m.actionErr != "" {
-		lines = append(lines, wrapStyled("✖ ERROR: "+m.actionErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" ERROR: "+m.actionErr, width, styleError)...)
 	}
 	if m.connErr != "" {
-		lines = append(lines, wrapStyled("✖ connection: "+m.connErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" connection: "+m.connErr, width, styleError)...)
 	}
 	if m.hasSnapshot && strings.TrimSpace(m.snapshot.Error) != "" {
-		lines = append(lines, wrapStyled("✖ supervisor: "+m.snapshot.Error, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" supervisor: "+m.snapshot.Error, width, styleError)...)
 	}
 	if m.fsForm == nil && m.netForm == nil && m.confirm == nil && !m.help && m.hasSnapshot {
 		switch m.tab {
@@ -1663,7 +1660,7 @@ func (m *policyModel) bottomLines(width int) []string {
 				idx := clampIndex(m.fsSel, len(shares))
 				s := shares[idx]
 				if item := itemFor(m.snapshot.Items, "filesystem", s.ID, s.Name); item != nil && strings.TrimSpace(item.Error) != "" {
-					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected share error (%s): %s", s.Name, item.Error), width, styleError)...)
+					lines = append(lines, wrapStyled(fmt.Sprintf(iconError+" selected share error (%s): %s", s.Name, item.Error), width, styleError)...)
 				}
 			}
 		case 1:
@@ -1672,7 +1669,7 @@ func (m *policyModel) bottomLines(width int) []string {
 				idx := clampIndex(m.netSel, len(rules))
 				r := rules[idx]
 				if item := itemFor(m.snapshot.Items, "network", r.ID, ""); item != nil && strings.TrimSpace(item.Error) != "" {
-					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected network rule error: %s", item.Error), width, styleError)...)
+					lines = append(lines, wrapStyled(fmt.Sprintf(iconError+" selected network rule error: %s", item.Error), width, styleError)...)
 				}
 			}
 		case 2:
@@ -1680,7 +1677,7 @@ func (m *policyModel) bottomLines(width int) []string {
 			if len(rows) > 0 {
 				idx := clampIndex(m.usbSel, len(rows))
 				if strings.TrimSpace(rows[idx].errText) != "" {
-					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected USB error: %s", rows[idx].errText), width, styleError)...)
+					lines = append(lines, wrapStyled(fmt.Sprintf(iconError+" selected USB error: %s", rows[idx].errText), width, styleError)...)
 				}
 			}
 		}
@@ -1741,7 +1738,7 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 		rows = append(rows, fsLine{content: content, line2: "    actual " + actual})
 	}
 	if len(rows) == 0 {
-		return []string{styleHint.Render("No filesystem shares. Press a to add one.")}
+		return []string{styleHint.Render(iconFiles + " No filesystem shares. Press a to add one.")}
 	}
 	m.fsSel = clampIndex(m.fsSel, len(shares))
 	header := "  " + padRight("NAME", 14) + " " + padRight("MODE", 8) + " " + "STATE"
@@ -1759,9 +1756,9 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 	for i := start; i < end; i++ {
 		marker := " "
 		if i < len(shares) && i == m.fsSel {
-			marker = ">"
+			marker = iconChevron
 		} else if i >= len(shares) {
-			marker = "!"
+			marker = iconWarning
 		}
 		line1 := truncateLine(marker+" "+rows[i].content, width)
 		if i < len(shares) && i == m.fsSel {
@@ -1779,7 +1776,7 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 	rules := m.snapshot.Policy.Network
 	lines := []string{styleInfo.Render(fmt.Sprintf("Total active flows: %d", m.snapshot.ActiveFlows))}
 	if len(rules) == 0 {
-		lines = append(lines, styleHint.Render("No network rules. Press a to add an allow or deny rule."))
+		lines = append(lines, styleHint.Render(iconNetwork+" No network rules. Press a to add an allow or deny rule."))
 		return lines
 	}
 	m.netSel = clampIndex(m.netSel, len(rules))
@@ -1792,7 +1789,7 @@ func (m *policyModel) networkBody(width, capacity int) []string {
 		padRight("TARGET", 22) + " " + padRight("PORTS", 14) + " " +
 		padRight("FLOW", 4) + " " + "STATE"
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(rules))
-	lines = append(lines, styleColumnHeader.Render(padANSI(truncateLine(header, width), width)))
+	lines = append(lines, styleColumnHeader.Render(padANSI(truncateLine(" "+iconNetwork+" "+header, width), width)))
 	for i := start; i < end; i++ {
 		r := rules[i]
 		action := string(r.Action)
@@ -1861,7 +1858,7 @@ func (m *policyModel) usbBody(width, capacity int) []string {
 	rows := usbRowsFromSnapshot(&m.snapshot)
 	if len(rows) == 0 {
 		return []string{
-			styleHint.Render("No USB devices discovered and no authorized rules."),
+			styleHint.Render(iconUSB + " No USB devices discovered and no authorized rules."),
 			styleHint.Render("Press r to rescan."),
 		}
 	}
@@ -1875,12 +1872,12 @@ func (m *policyModel) usbBody(width, capacity int) []string {
 	}
 	start, end := window(len(rows), m.usbSel, rowsCap)
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(rows))
-	lines := []string{styleColumnHeader.Render(padANSI(truncateLine(header, width), width))}
+	lines := []string{styleColumnHeader.Render(padANSI(truncateLine(" "+iconUSB+" "+header, width), width))}
 	for i := start; i < end; i++ {
 		row := rows[i]
 		marker := " "
 		if i == m.usbSel {
-			marker = ">"
+			marker = iconChevron
 		}
 		auth := "no"
 		if row.authorized {

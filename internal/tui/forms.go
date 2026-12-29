@@ -30,7 +30,7 @@ func renderFormField(focused bool, label, value string) string {
 	marker := " "
 	labelStyle := styleFieldLabel
 	if focused {
-		marker = styleAccent.Render("›")
+		marker = styleAccent.Render(iconChevron)
 		labelStyle = styleFieldFocus
 	}
 	return marker + " " + labelStyle.Render(padRight(label, 12)) + " " + value
@@ -209,7 +209,7 @@ func (f *newInstanceForm) updateFocused(msg tea.Msg) tea.Cmd {
 }
 
 func (f *newInstanceForm) render(width int, dataRoot string) []string {
-	lines := []string{styleTitle.Render("New instance"), ""}
+	lines := []string{styleTitle.Render(iconStar + " New instance"), ""}
 	presetName := "(none)"
 	presetDesc := ""
 	if p, ok := f.selectedPreset(); ok {
@@ -395,7 +395,7 @@ func (f *shareForm) render(width, rows int) []string {
 		}
 	}
 	sourceValue := styleInputText.Render(sourceLabel)
-	lines := []string{styleTitle.Render("Add filesystem share")}
+	lines := []string{styleTitle.Render(iconFiles + " Add filesystem share")}
 	if rows >= 8 {
 		lines = append(lines, "")
 	}
@@ -558,9 +558,9 @@ func (f *networkForm) render(width int) []string {
 		styleInputText.Render(kind)+"  "+styleHint.Render("(Ctrl+T)"))
 	targetLine := renderFormField(f.focus == 2, "Target", f.target.View())
 	portsLine := renderFormField(f.focus == 3, "Ports", f.ports.View())
-	title := "Add network rule"
+	title := iconNetwork + " Add network rule"
 	if f.editID != "" {
-		title = "Edit network rule"
+		title = iconNetwork + " Edit network rule"
 	}
 	lines := []string{
 		styleTitle.Render(title),

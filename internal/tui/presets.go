@@ -311,11 +311,11 @@ func (m *policyModel) deletePreset(name string) tea.Cmd {
 func (m *policyModel) presetsBody(width, capacity int) []string {
 	var lines []string
 	if m.presetsErr != "" {
-		lines = append(lines, wrapStyled("✖ presets: "+m.presetsErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" presets: "+m.presetsErr, width, styleError)...)
 	}
 	presets := m.presets
 	if len(presets) == 0 {
-		lines = append(lines, styleHint.Render("No presets available."))
+		lines = append(lines, styleHint.Render(iconStar+" No presets available."))
 		return lines
 	}
 	m.presetSel = clampIndex(m.presetSel, len(presets))
@@ -335,7 +335,7 @@ func (m *policyModel) presetsBody(width, capacity int) []string {
 		rowsCap = 1
 	}
 	start, end := window(len(presets), m.presetSel, rowsCap)
-	header := "  " + padRight("PRESET", 22) + " " + padRight("ORIGIN", 8) + " " +
+	header := "  " + iconStar + " " + padRight("PRESET", 22) + " " + padRight("ORIGIN", 8) + " " +
 		padRight("FS", 3) + " " + padRight("NET", 4) + " " + "USB"
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(presets))
 	lines = append(lines, styleColumnHeader.Render(padANSI(truncateLine(header, width), width)))
@@ -347,7 +347,7 @@ func (m *policyModel) presetsBody(width, capacity int) []string {
 		}
 		marker := " "
 		if i == m.presetSel {
-			marker = ">"
+			marker = iconChevron
 		}
 		line := fmt.Sprintf("%s %s %s %3d %4d %3d",
 			marker,

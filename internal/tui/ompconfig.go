@@ -539,10 +539,7 @@ func (m *ompProfilesModel) view() string {
 	default:
 		body = m.listBody(innerWidth, capacity)
 	}
-	title := styleIconLavender.Render(iconPreset) + " " +
-		styleBrand.Render("OMP//SANDBOX") +
-		styleTitleSep.Render(" › ") +
-		styleTitleBar.Render("OMP profiles")
+	title := vaporwaveTitle(iconPreset, styleIconLavender, "OMP profiles")
 	return composeFramedMenu(width, height, title, nil, body, status, actions)
 }
 
@@ -579,13 +576,13 @@ func (m *ompProfilesModel) actionButtons() []actionButton {
 func (m *ompProfilesModel) statusLines(width int) []string {
 	var lines []string
 	if m.statusMsg != "" {
-		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
+		lines = append(lines, wrapStyled(iconInfo+" status: "+m.statusMsg, width, styleStatus)...)
 	}
 	if m.actionErr != "" {
-		lines = append(lines, wrapStyled("✖ ERROR: "+m.actionErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" ERROR: "+m.actionErr, width, styleError)...)
 	}
 	if m.profilesErr != "" {
-		lines = append(lines, wrapStyled("✖ OMP profiles: "+m.profilesErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" OMP profiles: "+m.profilesErr, width, styleError)...)
 	}
 	return lines
 }
@@ -593,7 +590,7 @@ func (m *ompProfilesModel) statusLines(width int) []string {
 func (m *ompProfilesModel) listBody(width, capacity int) []string {
 	if len(m.profiles) == 0 {
 		return []string{
-			styleHint.Render("No OMP profiles saved."),
+			styleHint.Render(iconStar + " No OMP profiles saved."),
 			styleHint.Render("In the instance manager, select a running sandbox and press c to save its OMP config."),
 		}
 	}
@@ -614,7 +611,7 @@ func (m *ompProfilesModel) listBody(width, capacity int) []string {
 		rowsCap = 1
 	}
 	start, end := window(len(m.profiles), m.selected, rowsCap)
-	header := "  " + padRight("PROFILE", 22) + " " + padRight("SOURCE", 16) + " " +
+	header := "  " + iconStar + " " + padRight("PROFILE", 22) + " " + padRight("SOURCE", 16) + " " +
 		padRight("SIZE", 8) + " " + "CREATED"
 	header += fmt.Sprintf("  [%d-%d of %d]", start+1, end, len(m.profiles))
 	lines := []string{styleColumnHeader.Render(padANSI(truncateLine(header, width), width))}
@@ -622,7 +619,7 @@ func (m *ompProfilesModel) listBody(width, capacity int) []string {
 		p := m.profiles[i]
 		marker := " "
 		if i == m.selected {
-			marker = ">"
+			marker = iconChevron
 		}
 		source := p.SourceInstance
 		if source == "" {

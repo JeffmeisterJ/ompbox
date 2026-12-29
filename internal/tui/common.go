@@ -14,62 +14,77 @@ import (
 	"ompbox/internal/protocol"
 )
 
-// Soft Catppuccin-inspired palette. Hex values are converted by lipgloss to
-// the terminal's negotiated color profile (truecolor, 256, or 16 colors).
+// Soft Vaporwave palette: muted lavender and dusty rose over dark indigo, with
+// restrained cyan accents. Values are converted to the terminal's negotiated
+// color profile (truecolor, 256, or 16 colors).
 const (
-	colorBase     = "#1e1e2e"
-	colorSurface  = "#313244"
-	colorSurface2 = "#45475a"
-	colorOverlay  = "#6c7086"
-	colorSubtext  = "#a6adc8"
-	colorText     = "#cdd6f4"
-	colorMauve    = "#cba6f7"
-	colorPink     = "#f5c2e7"
-	colorSky      = "#89dceb"
-	colorTeal     = "#94e2d5"
-	colorGreen    = "#a6e3a1"
-	colorYellow   = "#f9e2af"
-	colorPeach    = "#fab387"
-	colorRed      = "#f38ba8"
-	colorLavender = "#b4befe"
+	colorBase     = "#101018"
+	colorSurface  = "#1d1b2e"
+	colorSurface2 = "#302943"
+	colorOverlay  = "#716b80"
+	colorSubtext  = "#aaa4ba"
+	colorText     = "#e8e4f0"
+	colorMauve    = "#b9a7e6"
+	colorPink     = "#e6a6c9"
+	colorSky      = "#8bd3dd"
+	colorTeal     = "#9ed6b3"
+	colorGreen    = "#a8cfae"
+	colorYellow   = "#e8d59a"
+	colorPeach    = "#d8a7b1"
+	colorRed      = "#e58a9b"
+	colorLavender = "#b9a7e6"
+	colorBorder   = "#6f8f9d"
 )
 
 const (
-	// Nerd Font glyphs (Font Awesome range): single-cell, monochrome icons
-	// whose color comes from the ANSI foreground style.
+	// Nerd Font glyphs (Font Awesome range): decorative single-cell icons whose
+	// foreground colors carry the vaporwave styling. Terminals without a Nerd
+	// Font can still use the colors and layout, though glyphs may look different.
 	iconMonitor   = "\uf108" // nf-fa-desktop
-	iconSatellite = "\uf1de" // nf-fa-sliders (policy)
+	iconSatellite = "\uf1de" // nf-fa-sliders
 	iconFiles     = "\uf07b" // nf-fa-folder
 	iconNetwork   = "\uf0ac" // nf-fa-globe
 	iconUSB       = "\uf1e6" // nf-fa-plug
 	iconStatus    = "\uf080" // nf-fa-bar-chart
 	iconPreset    = "\uf02e" // nf-fa-bookmark
+	iconStar      = "\uf005" // nf-fa-star
+	iconChevron   = "\uf054" // nf-fa-chevron-right
+	iconCheck     = "\uf00c" // nf-fa-check
+	iconCross     = "\uf00d" // nf-fa-times
+	iconWarning   = "\uf071" // nf-fa-exclamation-triangle
+	iconError     = "\uf057" // nf-fa-times-circle
+	iconInfo      = "\uf05a" // nf-fa-info-circle
+	iconBolt      = "\uf0e7" // nf-fa-bolt
+	iconCircle    = "\uf111" // nf-fa-circle
 )
 
 var (
-	styleBorder = lipgloss.NewStyle().Foreground(lipgloss.Color(colorOverlay))
-	// Nerd Font glyphs are monochrome; foreground colors style them directly.
+	styleBorder      = lipgloss.NewStyle().Foreground(lipgloss.Color(colorBorder))
+	styleGlowBorder  = lipgloss.NewStyle().Foreground(lipgloss.Color(colorBorder))
+	styleTitleGlow   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorPink))
+	styleDividerGlow = lipgloss.NewStyle().Foreground(lipgloss.Color(colorMauve))
+	// Nerd Font glyphs use muted foreground colors; selection uses softer accents.
 	styleIconNeon     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorGreen))
 	styleIconCyan     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorSky))
-	styleIconAmber    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorPeach))
+	styleIconAmber    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorYellow))
 	styleIconMagenta  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorPink))
-	styleIconLavender = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorLavender))
+	styleIconLavender = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorMauve))
 	styleBrand        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorPink))
 	styleTitleBar     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorText))
-	styleTitleSep     = lipgloss.NewStyle().Foreground(lipgloss.Color(colorOverlay))
+	styleTitleSep     = lipgloss.NewStyle().Foreground(lipgloss.Color(colorBorder))
 	styleTitle        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorMauve))
-	styleSection      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorMauve))
+	styleSection      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorSky))
 	styleColumnHeader = lipgloss.NewStyle().
 				Bold(true).
-				Foreground(lipgloss.Color(colorSubtext)).
-				Background(lipgloss.Color(colorSurface))
-	styleSelected       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorBase)).Background(lipgloss.Color(colorMauve))
-	styleTabActive      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorBase)).Background(lipgloss.Color(colorPink))
+				Foreground(lipgloss.Color(colorText)).
+				Background(lipgloss.Color(colorSurface2))
+	styleSelected       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorBase)).Background(lipgloss.Color(colorPink))
+	styleTabActive      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorBase)).Background(lipgloss.Color(colorSky))
 	styleTabInactive    = lipgloss.NewStyle().Foreground(lipgloss.Color(colorSubtext))
 	styleButton         = lipgloss.NewStyle().Foreground(lipgloss.Color(colorText)).Background(lipgloss.Color(colorSurface2))
-	styleButtonBracket  = styleButton.Copy().Foreground(lipgloss.Color(colorOverlay))
-	styleButtonKey      = styleButton.Copy().Bold(true).Foreground(lipgloss.Color(colorPink))
-	styleButtonLabel    = styleButton.Copy().Foreground(lipgloss.Color(colorText))
+	styleButtonBracket  = styleButton.Copy().Foreground(lipgloss.Color(colorMauve))
+	styleButtonKey      = styleButton.Copy().Bold(true).Foreground(lipgloss.Color(colorSky))
+	styleButtonLabel    = styleButton.Copy().Foreground(lipgloss.Color(colorPink))
 	styleButtonDisabled = lipgloss.NewStyle().Faint(true).Foreground(lipgloss.Color(colorOverlay))
 	styleOption         = lipgloss.NewStyle().Foreground(lipgloss.Color(colorSubtext)).Background(lipgloss.Color(colorSurface))
 	styleStatus         = lipgloss.NewStyle().Foreground(lipgloss.Color(colorYellow))
@@ -77,16 +92,26 @@ var (
 	styleHint           = lipgloss.NewStyle().Foreground(lipgloss.Color(colorSubtext))
 	styleError          = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorRed))
 	styleAccent         = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorPink))
-	styleStateRunning   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorGreen))
+	styleStateRunning   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorTeal))
 	styleStateStopped   = lipgloss.NewStyle().Foreground(lipgloss.Color(colorSubtext))
 	styleText           = lipgloss.NewStyle().Foreground(lipgloss.Color(colorText))
 	styleStateBusy      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorYellow))
-	styleFieldFocus     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorLavender))
-	styleFieldLabel     = lipgloss.NewStyle().Foreground(lipgloss.Color(colorSubtext))
+	styleFieldFocus     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colorPink))
+	styleFieldLabel     = lipgloss.NewStyle().Foreground(lipgloss.Color(colorSky))
 	styleInputText      = lipgloss.NewStyle().Foreground(lipgloss.Color(colorText))
 	stylePlaceholder    = lipgloss.NewStyle().Faint(true).Italic(true).Foreground(lipgloss.Color(colorOverlay))
-	styleCursor         = lipgloss.NewStyle().Foreground(lipgloss.Color(colorPink))
+	styleCursor         = lipgloss.NewStyle().Foreground(lipgloss.Color(colorBase)).Background(lipgloss.Color(colorPink))
 )
+
+// vaporwaveTitle adds Nerd Font glyphs and neon accents without changing labels.
+// Keep the icon render as a separate substring for terminal-style assertions.
+func vaporwaveTitle(icon string, iconStyle lipgloss.Style, title string) string {
+	return iconStyle.Render(icon) +
+		styleIconCyan.Render(" "+iconStar+" ") +
+		styleBrand.Render("OMP//SANDBOX") +
+		styleTitleSep.Render(" "+iconChevron+" ") +
+		styleTitleBar.Render(title)
+}
 
 // actionButton describes one persistent bottom-bar command. Disabled actions
 // stay visible in parentheses so the menu never hides what the screen offers.
@@ -155,16 +180,16 @@ func newConfirm(kind confirmKind, title string, lines ...string) *confirmState {
 }
 
 func (c *confirmState) render(width int) []string {
-	out := []string{styleAccent.Render("» ") + styleTitle.Render(c.title), ""}
+	out := []string{styleAccent.Render(iconWarning+" ") + styleTitle.Render(c.title), ""}
 	for _, line := range c.lines {
 		out = append(out, wrapStyled(line, width, styleText)...)
 	}
 	out = append(out, "")
 	if c.yes {
-		out = append(out, "  "+styleOption.Render("  No  ")+"  "+styleSelected.Render(" › Yes ")+"    "+
+		out = append(out, "  "+styleOption.Render("  No  ")+"  "+styleSelected.Render(" "+iconCheck+" Yes ")+"    "+
 			styleHint.Render("[Enter confirms; n/Esc cancels]"))
 	} else {
-		out = append(out, "  "+styleSelected.Render(" › No ")+"  "+styleOption.Render("  Yes  ")+"    "+
+		out = append(out, "  "+styleSelected.Render(" "+iconCross+" No ")+"  "+styleOption.Render("  Yes  ")+"    "+
 			styleHint.Render("[Enter cancels; choose Yes or press y to confirm]"))
 	}
 	return out
@@ -424,14 +449,19 @@ func topBorderLine(width int, title string) string {
 		return ""
 	}
 	if width == 1 {
-		return styleBorder.Render("╭")
+		return styleBorder.Render("╔")
 	}
 	inner := width - 2
 	if inner <= 4 {
-		return styleBorder.Render("╭" + strings.Repeat("─", inner) + "╮")
+		return styleGlowBorder.Render("╔" + strings.Repeat("═", inner) + "╗")
 	}
-	prefix, suffix := "─ ", " "
-	maxTitle := inner - lipgloss.Width(prefix) - lipgloss.Width(suffix)
+	const prefix = "═ "
+	const suffix = " "
+	const titleOrnament = " " + iconStar + " "
+	maxTitle := inner - lipgloss.Width(prefix) - lipgloss.Width(suffix) - lipgloss.Width(titleOrnament)
+	if maxTitle < 1 {
+		return styleGlowBorder.Render("╔" + strings.Repeat("═", inner) + "╗")
+	}
 	title = sanitize(title)
 	styledTitle := title
 	if lipgloss.Width(title) > maxTitle {
@@ -441,13 +471,15 @@ func topBorderLine(width int, title string) string {
 	if !strings.ContainsRune(styledTitle, '\x1b') {
 		styledTitle = styleTitleBar.Render(styledTitle)
 	}
-	fill := inner - lipgloss.Width(prefix) - lipgloss.Width(title) - lipgloss.Width(suffix)
+	fill := inner - lipgloss.Width(prefix) - lipgloss.Width(title) - lipgloss.Width(suffix) - lipgloss.Width(titleOrnament)
 	if fill < 0 {
 		fill = 0
 	}
-	return styleBorder.Render("╭"+prefix) +
+	return styleGlowBorder.Render("╔"+prefix) +
 		styledTitle +
-		styleBorder.Render(suffix+strings.Repeat("─", fill)+"╮")
+		styleBorder.Render(suffix+strings.Repeat("═", fill)) +
+		styleTitleGlow.Render(titleOrnament) +
+		styleGlowBorder.Render("╗")
 }
 
 func bottomBorderLine(width int) string {
@@ -455,9 +487,21 @@ func bottomBorderLine(width int) string {
 		return ""
 	}
 	if width == 1 {
-		return styleBorder.Render("╰")
+		return styleGlowBorder.Render("╚")
 	}
-	return styleBorder.Render("╰" + strings.Repeat("─", width-2) + "╯")
+	middle := width - 2
+	ornament := " " + iconStar + " "
+	if middle < lipgloss.Width(ornament) {
+		ornament = iconStar
+	}
+	if middle < 1 {
+		return styleGlowBorder.Render("╚" + strings.Repeat("═", width-2) + "╝")
+	}
+	left := (middle - lipgloss.Width(ornament)) / 2
+	right := middle - lipgloss.Width(ornament) - left
+	return styleGlowBorder.Render("╚"+strings.Repeat("═", left)) +
+		styleTitleGlow.Render(ornament) +
+		styleGlowBorder.Render(strings.Repeat("═", right)+"╝")
 }
 
 func dividerBorderLine(width int) string {
@@ -465,9 +509,21 @@ func dividerBorderLine(width int) string {
 		return ""
 	}
 	if width == 1 {
-		return styleBorder.Render("├")
+		return styleGlowBorder.Render("╠")
 	}
-	return styleBorder.Render("├" + strings.Repeat("─", width-2) + "┤")
+	middle := width - 2
+	ornament := " " + iconBolt + " "
+	if middle < lipgloss.Width(ornament) {
+		ornament = iconBolt
+	}
+	if middle < lipgloss.Width(ornament) {
+		return styleGlowBorder.Render("╠" + strings.Repeat("═", width-2) + "╣")
+	}
+	left := (middle - lipgloss.Width(ornament)) / 2
+	right := middle - lipgloss.Width(ornament) - left
+	return styleGlowBorder.Render("╠"+strings.Repeat("═", left)) +
+		styleDividerGlow.Render(ornament) +
+		styleGlowBorder.Render(strings.Repeat("═", right)+"╣")
 }
 
 // composeFramedMenu paints a full-screen ncurses-style panel: framed title,
@@ -489,7 +545,7 @@ func composeFramedMenu(width, height int, title string, top, body, status []stri
 	lines = append(lines, topBorderLine(width, title))
 	push := func(line string) {
 		content := padANSI(truncateLine(line, plan.innerWidth), plan.innerWidth)
-		lines = append(lines, styleBorder.Render("│ ")+content+styleBorder.Render(" │"))
+		lines = append(lines, styleGlowBorder.Render("║ ")+content+styleGlowBorder.Render(" ║"))
 	}
 	for _, line := range plan.top {
 		push(line)

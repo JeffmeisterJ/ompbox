@@ -641,7 +641,7 @@ func TestConfigureTerminalColors(t *testing.T) {
 	}
 }
 
-func TestNerdFontIconsUseThemeColors(t *testing.T) {
+func TestNerdFontIconsUseVaporwaveColors(t *testing.T) {
 	old := lipgloss.ColorProfile()
 	defer lipgloss.SetColorProfile(old)
 	t.Setenv("NO_COLOR", "")
@@ -668,7 +668,7 @@ func TestNerdFontIconsUseThemeColors(t *testing.T) {
 		styleIconNeon.Render(iconStatus),
 	} {
 		if !strings.Contains(badge, "\x1b[") {
-			t.Fatalf("icon lost ANSI color: %q", badge)
+			t.Fatalf("Nerd Font icon lost ANSI color: %q", badge)
 		}
 		if !strings.Contains(view, badge) {
 			t.Fatalf("policy tabs do not use colored icon %q", badge)
@@ -677,6 +677,26 @@ func TestNerdFontIconsUseThemeColors(t *testing.T) {
 	policy.setTab(1)
 	if !strings.Contains(policy.View(), styleIconCyan.Render(iconFiles)) {
 		t.Fatal("inactive filesystem tab lacks cyan icon")
+	}
+}
+
+func TestNerdFontFrameDecorationsPreserveWidth(t *testing.T) {
+	actions := []actionButton{
+		{Key: "n", Label: "New", Enabled: true},
+		{Key: "q", Label: "Quit", Enabled: true},
+	}
+	title := vaporwaveTitle(iconMonitor, styleIconNeon, "Instance manager")
+	for _, size := range [][2]int{{80, 24}, {40, 12}, {20, 8}, {8, 6}} {
+		view := composeFramedMenu(size[0], size[1], title, nil, []string{iconStar + " body"}, nil, actions)
+		lines := strings.Split(view, "\n")
+		if len(lines) > size[1] {
+			t.Fatalf("size %v: %d lines exceeds height", size, len(lines))
+		}
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > size[0] {
+				t.Fatalf("size %v line %d width %d > %d: %q", size, i, got, size[0], line)
+			}
+		}
 	}
 }
 

@@ -246,26 +246,23 @@ func (m *manifestExportModel) view() string {
 	default:
 		body = m.listBody(innerWidth, capacity)
 	}
-	title := styleIconLavender.Render(iconPreset) + " " +
-		styleBrand.Render("OMP//SANDBOX") +
-		styleTitleSep.Render(" › ") +
-		styleTitleBar.Render("Export setup manifest")
+	title := vaporwaveTitle(iconPreset, styleIconLavender, "Export setup manifest")
 	return composeFramedMenu(width, height, title, nil, body, status, actions)
 }
 
 func (m *manifestExportModel) statusLines(width int) []string {
 	var lines []string
 	if m.statusMsg != "" {
-		lines = append(lines, wrapStyled("● status: "+m.statusMsg, width, styleStatus)...)
+		lines = append(lines, wrapStyled(iconInfo+" status: "+m.statusMsg, width, styleStatus)...)
 	}
 	if m.actionErr != "" {
-		lines = append(lines, wrapStyled("✖ ERROR: "+m.actionErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" ERROR: "+m.actionErr, width, styleError)...)
 	}
 	if m.profilesErr != "" {
-		lines = append(lines, wrapStyled("✖ OMP profiles: "+m.profilesErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" OMP profiles: "+m.profilesErr, width, styleError)...)
 	}
 	if m.presetsErr != "" {
-		lines = append(lines, wrapStyled("✖ presets: "+m.presetsErr, width, styleError)...)
+		lines = append(lines, wrapStyled(iconError+" presets: "+m.presetsErr, width, styleError)...)
 	}
 	return lines
 }
@@ -329,13 +326,13 @@ func (m *manifestExportModel) listBody(width, capacity int) []string {
 }
 
 func (m *manifestExportModel) sectionBody(title string, rows []string, sel int, focused bool, width, budget int) []string {
-	header := styleColumnHeader.Render(padANSI(truncateLine(title, width), width))
+	header := styleColumnHeader.Render(padANSI(truncateLine(" "+iconStar+" "+title, width), width))
 	out := []string{header}
 	if budget < 2 {
 		budget = 2
 	}
 	if len(rows) == 0 {
-		return append(out, styleHint.Render("  (none)"))
+		return append(out, styleHint.Render("  "+iconCircle+" none"))
 	}
 	sel = clampIndex(sel, len(rows))
 	rowsCap := budget - 1
@@ -346,7 +343,7 @@ func (m *manifestExportModel) sectionBody(title string, rows []string, sel int, 
 	for i := start; i < end; i++ {
 		marker := " "
 		if i == sel {
-			marker = ">"
+			marker = iconChevron
 		}
 		line := fmt.Sprintf("%s %s", marker, truncateLine(rows[i], width))
 		if i == sel && focused {
