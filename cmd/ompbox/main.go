@@ -75,6 +75,8 @@ func run() error {
 			return execCommand(args[1:])
 		case "doctor":
 			return doctorCommand()
+		case "import":
+			return importCommand(args[1:])
 		case "version", "--version", "-V":
 			fmt.Println(paths.Version())
 			return nil
@@ -102,6 +104,7 @@ Usage:
   ompbox attach NAME [--workspace SHARE]
   ompbox exec NAME -- COMMAND...
   ompbox doctor                        check host prerequisites and guest image
+  ompbox import [-f|--force] MANIFEST  import policy preset and OMP profile
   ompbox version
 
 The supervisor is on demand and exits when its VM is stopped and the last
