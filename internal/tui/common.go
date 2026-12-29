@@ -44,6 +44,8 @@ const (
 	iconUSB       = "\uf1e6" // nf-fa-plug
 	iconStatus    = "\uf080" // nf-fa-bar-chart
 	iconPreset    = "\uf02e" // nf-fa-bookmark
+	iconChevron   = "\uf054" // nf-fa-chevron-right
+	iconBolt      = "\uf0e7" // nf-fa-bolt
 )
 
 var (
@@ -124,6 +126,7 @@ const (
 	confirmShareMode confirmKind = iota + 1
 	confirmShareRemove
 	confirmNetworkRemove
+	confirmPortForwardRemove
 	confirmUSBAdd
 	confirmVMStop
 	confirmDestroy

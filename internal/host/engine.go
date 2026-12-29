@@ -51,6 +51,7 @@ type VMBackend interface {
 	Running() bool
 	QemuPID() int
 	SetNetworkPolicy(p policy.Policy, gen uint64)
+	PortForwardStates(p policy.Policy) []PortForwardState
 	ActiveFlows() int
 	RuleFlowCount(id string) int
 	ActiveShares() []ShareState
@@ -118,6 +119,11 @@ type Engine struct {
 	sshProxyLn   net.Listener
 	sshProxyPath string
 
+	forwardMu             sync.Mutex
+	portForwards          map[int]*portForwardListener
+	portForwardErrors     map[int]string
+	portForwardSSHCommand func(context.Context, string, ...string) *exec.Cmd
+
 	shares       map[string]*activeShare
 	usbByPort    map[string]*activeUSB
 	badShareSlot map[int]bool
@@ -137,15 +143,17 @@ func NewEngine(dataRoot, runtimeRoot, name string) *Engine {
 		qe, _ = exec.LookPath("qemu-system-x86_64")
 	}
 	return &Engine{
-		runtimeRoot:  runtimeRoot,
-		dataRoot:     dataRoot,
-		name:         name,
-		virtiofsd:    vf,
-		qemu:         qe,
-		egress:       NewEgress(nil, nil),
-		shares:       make(map[string]*activeShare),
-		usbByPort:    make(map[string]*activeUSB),
-		badShareSlot: make(map[int]bool),
+		runtimeRoot:       runtimeRoot,
+		dataRoot:          dataRoot,
+		name:              name,
+		virtiofsd:         vf,
+		qemu:              qe,
+		egress:            NewEgress(nil, nil),
+		shares:            make(map[string]*activeShare),
+		usbByPort:         make(map[string]*activeUSB),
+		badShareSlot:      make(map[int]bool),
+		portForwards:      make(map[int]*portForwardListener),
+		portForwardErrors: make(map[int]string),
 	}
 }
 
@@ -174,6 +182,7 @@ func (e *Engine) SetNetworkPolicy(p policy.Policy, gen uint64) {
 	e.gen = gen
 	e.policyMu.Unlock()
 	e.egress.SetPolicy(p, gen)
+	e.reconcilePortForwards()
 }
 
 func (e *Engine) ActiveFlows() int            { return e.egress.ActiveFlows() }
@@ -357,6 +366,7 @@ func (e *Engine) Start(ctx context.Context, spec protocol.InstanceSpec, p policy
 	_ = os.Chmod(paths.QGASocket(e.runtimeRoot, e.name), 0o600)
 	_ = os.Chmod(paths.QMPSocket(e.runtimeRoot, e.name), 0o600)
 	e.started = time.Now()
+	e.reconcilePortForwards()
 	cleanupOnErr = false
 	return proc.pid, e.started, nil
 }
@@ -920,6 +930,7 @@ func (e *Engine) DetachUSB(ctx context.Context, port string) error {
 }
 
 func (e *Engine) Stop(ctx context.Context, p policy.Policy, gen uint64) error {
+	e.closeAllPortForwardListeners()
 	if e.proc == nil {
 		e.stopSSHProxy()
 		e.egress.Stop()
@@ -983,6 +994,7 @@ func (e *Engine) Stop(ctx context.Context, p policy.Policy, gen uint64) error {
 }
 
 func (e *Engine) CleanupAfterExit(p policy.Policy, gen uint64) {
+	e.closeAllPortForwardListeners()
 	if e.qmp != nil {
 		_ = e.qmp.Close()
 		e.qmp = nil

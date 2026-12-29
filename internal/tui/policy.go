@@ -38,10 +38,12 @@ type policyModel struct {
 
 	busy map[string]bool
 
-	fsSel        int
-	netSel       int
-	usbSel       int
-	statusScroll int
+	fsSel          int
+	netSel         int
+	forwardSel     int
+	networkSection int // 0 Firewall, 1 Local port forwards
+	usbSel         int
+	statusScroll   int
 
 	snapInFlight    bool
 	usbScanInFlight bool
@@ -60,6 +62,7 @@ type policyModel struct {
 
 	fsForm        *shareForm
 	netForm       *networkForm
+	forwardForm   *portForwardForm
 	confirm       *confirmState
 	help          bool
 	exitToManager bool
@@ -197,6 +200,9 @@ func (m *policyModel) update(msg tea.Msg) tea.Cmd {
 		if m.netForm != nil {
 			m.netForm.setWidth(m.width)
 		}
+		if m.forwardForm != nil {
+			m.forwardForm.setWidth(m.width)
+		}
 		if m.presetForm != nil {
 			m.presetForm.setWidth(m.width)
 		}
@@ -267,6 +273,7 @@ func (m *policyModel) applySnapshot(snap protocol.Snapshot) {
 	m.hasSnapshot = true
 	m.fsSel = clampIndex(m.fsSel, len(snap.Policy.Shares))
 	m.netSel = clampIndex(m.netSel, len(snap.Policy.Network))
+	m.forwardSel = clampIndex(m.forwardSel, len(snap.Policy.PortForwards))
 	m.usbSel = clampIndex(m.usbSel, len(usbRowsFromSnapshot(&m.snapshot)))
 }
 
@@ -304,6 +311,21 @@ func (m *policyModel) handleMutation(msg policyMutationMsg) tea.Cmd {
 			m.netForm = nil
 		}
 		m.statusMsg = "network rule added"
+	case "addPortForward":
+		if m.forwardForm != nil {
+			m.forwardForm = nil
+		}
+		m.networkSection = 1
+		m.statusMsg = "port forward added"
+	case "updatePortForward":
+		if m.forwardForm != nil {
+			m.forwardForm = nil
+		}
+		m.networkSection = 1
+		m.statusMsg = "port forward updated"
+	case "removePortForward":
+		m.networkSection = 1
+		m.statusMsg = "port forward removed"
 	case "updateNetworkRule":
 		if m.netForm != nil {
 			m.netForm = nil
@@ -380,6 +402,9 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.netForm != nil {
 		return m.handleNetFormKey(msg)
 	}
+	if m.forwardForm != nil {
+		return m.handlePortForwardFormKey(msg)
+	}
 	if m.presetForm != nil {
 		return m.handlePresetFormKey(msg)
 	}
@@ -454,6 +479,13 @@ func (m *policyModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return m.confirmRemoveShare()
 		}
 	case 1:
+		if key == "left" || key == "right" {
+			m.networkSection = 1 - m.networkSection
+			return nil
+		}
+		if m.networkSection == 1 {
+			return m.handlePortForwardKey(msg)
+		}
 		rulesLen := 0
 		if m.hasSnapshot {
 			rulesLen = len(m.snapshot.Policy.Network)
@@ -542,6 +574,9 @@ func (m *policyModel) statusPageStep() int {
 func (m *policyModel) setTab(tab int) tea.Cmd {
 	if tab < 0 || tab > 4 || tab == m.tab {
 		return nil
+	}
+	if tab == 1 {
+		m.networkSection = 0
 	}
 	m.tab = tab
 	if tab == 4 {
@@ -1357,6 +1392,15 @@ func (m *policyModel) applyConfirm() tea.Cmd {
 			protocol.MethodRemoveNetRule,
 			protocol.RemoveNetworkRuleParams{ID: c.id},
 			false)
+	case confirmPortForwardRemove:
+		label := "remove port forward"
+		if c.desc != "" {
+			label += " " + c.desc
+		}
+		return m.launchMutation("net", "removePortForward", label,
+			protocol.MethodRemovePortForward,
+			protocol.RemovePortForwardParams{ID: c.id},
+			false)
 	case confirmUSBAdd:
 		return m.launchMutation("usb", "authorizeUsb", "authorize USB "+c.desc,
 			protocol.MethodAuthorizeUSB, c.selector, false)
@@ -1384,10 +1428,13 @@ func (m *policyModel) applyConfirm() tea.Cmd {
 func (m *policyModel) view() string {
 	width, height := defaultSize(m.width, m.height)
 	innerWidth := frameInnerWidth(width)
-	modal := m.help || m.confirm != nil || m.fsForm != nil || m.netForm != nil || m.presetForm != nil
+	modal := m.help || m.confirm != nil || m.fsForm != nil || m.netForm != nil || m.forwardForm != nil || m.presetForm != nil
 	var top []string
 	if !modal {
 		top = m.tabBar()
+		if m.tab == 1 {
+			top = append(top, m.networkSectionBar(innerWidth)...)
+		}
 	}
 	status := m.bottomLines(innerWidth)
 	actions := m.actionButtons()
@@ -1404,6 +1451,9 @@ func (m *policyModel) view() string {
 	case m.netForm != nil:
 		m.netForm.setWidth(innerWidth)
 		body = m.netForm.render(innerWidth)
+	case m.forwardForm != nil:
+		m.forwardForm.setWidth(innerWidth)
+		body = m.forwardForm.render(innerWidth)
 	case m.presetForm != nil:
 		m.presetForm.setWidth(innerWidth)
 		body = m.presetForm.render(innerWidth, m.snapshot.Policy)
@@ -1412,7 +1462,11 @@ func (m *policyModel) view() string {
 		case 0:
 			body = m.filesystemBody(innerWidth, capacity)
 		case 1:
-			body = m.networkBody(innerWidth, capacity)
+			if m.networkSection == 1 {
+				body = m.portForwardBody(innerWidth, capacity)
+			} else {
+				body = m.networkBody(innerWidth, capacity)
+			}
 		case 2:
 			body = m.usbBody(innerWidth, capacity)
 		case 3:
@@ -1536,6 +1590,19 @@ func (m *policyModel) actionButtons() []actionButton {
 			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
 		}
 	}
+	if m.forwardForm != nil {
+		submit := "Add"
+		if m.forwardForm.editID != "" {
+			submit = "Edit"
+		}
+		return []actionButton{
+			{Key: "Tab", Label: "Next", Enabled: true},
+			{Key: "Shift+Tab", Label: "Prev", Enabled: true},
+			{Key: "Enter", Label: submit, Enabled: true},
+			{Key: "Esc", Label: "Cancel", Enabled: true},
+			{Key: "Ctrl+C", Label: "Quit", Enabled: true},
+		}
+	}
 	if m.netForm != nil {
 		submit := "Add"
 		if m.netForm.editID != "" {
@@ -1581,6 +1648,21 @@ func (m *policyModel) actionButtons() []actionButton {
 			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
 		}
 	case 1:
+		if m.networkSection == 1 {
+			forwards := 0
+			if hasSnap {
+				forwards = len(m.snapshot.Policy.PortForwards)
+			}
+			actions = []actionButton{
+				{Key: "Up/Down", Label: "Select", Enabled: forwards > 0},
+				{Key: "a", Label: "Add", Enabled: hasSnap && !netBusy},
+				{Key: "Enter", Label: "Edit", Enabled: forwards > 0 && !netBusy},
+				{Key: "d", Label: "Remove", Enabled: forwards > 0 && !netBusy},
+				{Key: "Left/Right", Label: "Section", Enabled: true},
+				{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
+			}
+			break
+		}
 		rules := 0
 		if hasSnap {
 			rules = len(m.snapshot.Policy.Network)
@@ -1590,6 +1672,7 @@ func (m *policyModel) actionButtons() []actionButton {
 			{Key: "a", Label: "Add", Enabled: hasSnap && !netBusy},
 			{Key: "Enter", Label: "Edit", Enabled: rules > 0 && !netBusy},
 			{Key: "d", Label: "Remove", Enabled: rules > 0 && !netBusy},
+			{Key: "Left/Right", Label: "Section", Enabled: true},
 			{Key: "r", Label: "Refresh", Enabled: !m.snapInFlight},
 		}
 	case 2:
@@ -1632,9 +1715,9 @@ func (m *policyModel) actionButtons() []actionButton {
 			{Key: "r", Label: "Refresh", Enabled: !m.anyBusy()},
 		}
 	}
+	actions = append(actions, actionButton{Key: "Tab/Shift+Tab", Label: "Tabs", Enabled: true})
+	actions = append(actions, actionButton{Key: "Esc", Label: "Back", Enabled: m.fromManager && !m.anyBusy()})
 	actions = append(actions,
-		actionButton{Key: "Tab/Shift+Tab", Label: "Tabs", Enabled: true},
-		actionButton{Key: "Esc", Label: "Back", Enabled: m.fromManager && !m.anyBusy()},
 		actionButton{Key: "?", Label: "Help", Enabled: true},
 		actionButton{Key: "q", Label: "Quit", Enabled: true},
 	)
@@ -1655,7 +1738,7 @@ func (m *policyModel) bottomLines(width int) []string {
 	if m.hasSnapshot && strings.TrimSpace(m.snapshot.Error) != "" {
 		lines = append(lines, wrapStyled("✖ supervisor: "+m.snapshot.Error, width, styleError)...)
 	}
-	if m.fsForm == nil && m.netForm == nil && m.confirm == nil && !m.help && m.hasSnapshot {
+	if m.fsForm == nil && m.netForm == nil && m.forwardForm == nil && m.confirm == nil && !m.help && m.hasSnapshot {
 		switch m.tab {
 		case 0:
 			shares := m.snapshot.Policy.Shares
@@ -1667,12 +1750,23 @@ func (m *policyModel) bottomLines(width int) []string {
 				}
 			}
 		case 1:
-			rules := m.snapshot.Policy.Network
-			if len(rules) > 0 {
-				idx := clampIndex(m.netSel, len(rules))
-				r := rules[idx]
-				if item := itemFor(m.snapshot.Items, "network", r.ID, ""); item != nil && strings.TrimSpace(item.Error) != "" {
-					lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected network rule error: %s", item.Error), width, styleError)...)
+			if m.networkSection == 1 {
+				forwards := m.snapshot.Policy.PortForwards
+				if len(forwards) > 0 {
+					idx := clampIndex(m.forwardSel, len(forwards))
+					f := forwards[idx]
+					if item := itemFor(m.snapshot.Items, "port_forward", f.ID, ""); item != nil && strings.TrimSpace(item.Error) != "" {
+						lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected port forward error: %s", item.Error), width, styleError)...)
+					}
+				}
+			} else {
+				rules := m.snapshot.Policy.Network
+				if len(rules) > 0 {
+					idx := clampIndex(m.netSel, len(rules))
+					r := rules[idx]
+					if item := itemFor(m.snapshot.Items, "network", r.ID, ""); item != nil && strings.TrimSpace(item.Error) != "" {
+						lines = append(lines, wrapStyled(fmt.Sprintf("✖ selected network rule error: %s", item.Error), width, styleError)...)
+					}
 				}
 			}
 		case 2:
@@ -1770,6 +1864,28 @@ func (m *policyModel) filesystemBody(width, capacity int) []string {
 		out = append(out, line1, styleHint.Render(truncateLine(rows[i].line2, width)))
 	}
 	return out
+}
+
+func (m *policyModel) networkSectionBar(width int) []string {
+	firewall := iconNetwork + " Firewall "
+	forwards := iconBolt + " Local port forwards "
+	firewallStyle, forwardStyle := styleTabInactive, styleTabInactive
+	if m.networkSection == 0 {
+		firewallStyle = styleTabActive
+	} else {
+		forwardStyle = styleTabActive
+	}
+	prefix, suffix := "", ""
+	if width >= 72 {
+		prefix = "Network  "
+		suffix = "  Left/Right"
+	}
+	line := styleTabInactive.Render(prefix) +
+		firewallStyle.Render(firewall) +
+		styleTabInactive.Render(" ") +
+		forwardStyle.Render(forwards) +
+		styleHint.Render(suffix)
+	return []string{truncateLine(line, width)}
 }
 
 func (m *policyModel) networkBody(width, capacity int) []string {
@@ -2009,7 +2125,9 @@ func policyHelpLines() []string {
 		"Filesystem: a add, m ro/rw (confirm), d remove (confirm)",
 		"  Add share: Up/Down browse, Enter open dir, Backspace parent, . hidden, c cwd special, Tab use/next",
 		"  Add browser starts in CWD, or in the last added share directory; cwd resolves at supervisor start.",
-		"Network:    a add, Enter edit selected (Ctrl+A action, Ctrl+T kind)",
+		"Network:    Left/Right switch Firewall and Local port forwards",
+		"  Firewall:   a add, Enter edit selected (Ctrl+A action, Ctrl+T kind)",
+		"  Forwards:   a add, Enter edit, d remove; host 127.0.0.1 -> guest TCP",
 		"  Ports blank = 0-65535; single ports and ranges (e.g. 80,443,8000-9000) are valid.",
 		"  Precedence: host rules override network rules; deny beats allow within each layer.",
 		"  Unmatched destinations are denied. d removes (confirm; closes affected flows).",

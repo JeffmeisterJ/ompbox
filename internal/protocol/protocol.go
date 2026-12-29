@@ -32,7 +32,7 @@ type Event struct {
 }
 
 type ItemStatus struct {
-	Kind    string `json:"kind"` // filesystem, network, usb
+	Kind    string `json:"kind"` // filesystem, network, port_forward, usb
 	ID      string `json:"id"`
 	Name    string `json:"name,omitempty"`
 	Desired string `json:"desired,omitempty"`
@@ -141,6 +141,23 @@ type ApplyPolicyParams struct {
 	Policy policy.Policy `json:"policy"`
 }
 
+type AddPortForwardParams struct {
+	HostPort     int    `json:"host_port"`
+	GuestAddress string `json:"guest_address,omitempty"`
+	GuestPort    int    `json:"guest_port"`
+}
+
+type UpdatePortForwardParams struct {
+	ID           string `json:"id"`
+	HostPort     int    `json:"host_port"`
+	GuestAddress string `json:"guest_address,omitempty"`
+	GuestPort    int    `json:"guest_port"`
+}
+
+type RemovePortForwardParams struct {
+	ID string `json:"id"`
+}
+
 type USBSelector struct {
 	Vendor  string `json:"vendor"`
 	Product string `json:"product"`
@@ -161,6 +178,9 @@ const (
 	MethodAddNetworkRule    Method = "addNetworkRule"
 	MethodUpdateNetworkRule Method = "updateNetworkRule"
 	MethodRemoveNetRule     Method = "removeNetworkRule"
+	MethodAddPortForward    Method = "addPortForward"
+	MethodUpdatePortForward Method = "updatePortForward"
+	MethodRemovePortForward Method = "removePortForward"
 	MethodApplyPolicy       Method = "applyPolicy"
 	MethodAuthorizeUSB      Method = "authorizeUsb"
 	MethodRevokeUSB         Method = "revokeUsb"

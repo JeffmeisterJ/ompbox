@@ -34,10 +34,11 @@ type fakeBackend struct {
 	detachUSBErr   map[string]error
 	attachUSBErr   map[string]error
 
-	onMount func(policy.Share) error
-	netPol  policy.Policy
-	netGen  uint64
-	cleanup int
+	onMount       func(policy.Share) error
+	netPol        policy.Policy
+	netGen        uint64
+	forwardStates []PortForwardState
+	cleanup       int
 
 	ruleFlows     map[string]int
 	guestFile     []byte
@@ -90,6 +91,16 @@ func (f *fakeBackend) SetNetworkPolicy(p policy.Policy, gen uint64) {
 	f.calls = append(f.calls, fmt.Sprintf("network:%d", p.Generation))
 	f.netPol = p
 	f.netGen = gen
+}
+func (f *fakeBackend) PortForwardStates(p policy.Policy) []PortForwardState {
+	if f.forwardStates != nil {
+		return append([]PortForwardState(nil), f.forwardStates...)
+	}
+	out := make([]PortForwardState, 0, len(p.PortForwards))
+	for _, forward := range p.PortForwards {
+		out = append(out, PortForwardState{ID: forward.ID, HostPort: forward.HostPort, Active: f.running})
+	}
+	return out
 }
 func (f *fakeBackend) ActiveFlows() int            { return 0 }
 func (f *fakeBackend) RuleFlowCount(id string) int { return f.ruleFlows[id] }
